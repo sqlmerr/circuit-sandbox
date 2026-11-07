@@ -1,9 +1,19 @@
-import { initState, apply, MAX_CELL_SCALE, type State, type Action } from "./state";
+import { initState, apply, MAX_CELL_SCALE, type State, type Action, type FloatingSelection } from "./state";
 import { render } from "./render";
 import { screenToGrid, type Viewport } from "./camera";
 import { buildPanels, type PanelBind } from "./panel";
 import { UndoStack } from "./undo";
 import * as tools from "./tools";
+import {
+  applyFloating,
+  copySelection,
+  cutSelection,
+  floatingFromClipboard,
+  floatingRect,
+  insideRect,
+  liftSelection,
+  normalizeRect,
+} from "./selection";
 import { parse } from "../core/parse";
 import { createSim, step as simStep } from "../core/sim";
 import { createGrid2D } from "../core/types";
@@ -135,6 +145,7 @@ function loadGrid(grid: Grid2D): void {
   undo.commit(grid);
   state = apply(state, { kind: "mode", mode: "edit" });
   state = apply(state, { kind: "grid", grid });
+  clearSelectionState();
   saveToLocal(grid);
   syncPanels();
   fitView();
@@ -155,6 +166,129 @@ function commitEdit(newGrid: Grid2D | null): void {
   scheduleParse();
   saveToLocal(state.grid);
   syncPanels();
+}
+
+// ---- selection: буфер, перенос и вставка ----
+// Плавающее выделение живёт только в состоянии редактора и не меняет сетку,
+// пока пользователь не нажмёт Enter. Так перенос/вставка не портят исходную
+// схему на каждом движении мыши.
+type SelectDrag =
+  | { kind: "rect"; startX: number; startY: number }
+  | {
+      kind: "move";
+      offsetX: number;
+      offsetY: number;
+      startX: number;
+      startY: number;
+      moved: boolean;
+      /** true — призрак только что поднят из выделения, а не уже вставлен. */
+      lifted: boolean;
+    };
+
+let selectDrag: SelectDrag | null = null;
+
+function inGrid(gx: number, gy: number): boolean {
+  return gx >= 0 && gy >= 0 && gx < state.grid.width && gy < state.grid.height;
+}
+
+function clearSelectionState(): void {
+  state = apply(state, { kind: "floating", floating: null });
+  state = apply(state, { kind: "selection", rect: null });
+}
+
+function commitFloatingSelection(): boolean {
+  const floating = state.floating;
+  if (!floating || !inEdit()) return false;
+  const next = applyFloating(state.grid, floating);
+  const rect = floatingRect(floating, next.width, next.height);
+  state = apply(state, { kind: "floating", floating: null });
+  state = apply(state, { kind: "selection", rect });
+  commitEdit(next);
+  return true;
+}
+
+function cancelFloatingSelection(): boolean {
+  if (!state.floating) return false;
+  state = apply(state, { kind: "floating", floating: null });
+  return true;
+}
+
+function copySelectionToClipboard(): boolean {
+  const floating = state.floating;
+  let clipboard;
+  if (floating) {
+    clipboard = {
+      w: floating.w,
+      h: floating.h,
+      pixels: floating.pixels.map((row) => row.slice()),
+    };
+  } else if (state.selection) {
+    clipboard = copySelection(state.grid, state.selection);
+  }
+  if (!clipboard) return false;
+  state = apply(state, { kind: "clipboard", clipboard });
+  toast(`Скопировано ${clipboard.w}×${clipboard.h}`);
+  return true;
+}
+
+function cutSelectionToClipboard(): boolean {
+  if (!inEdit()) return false;
+  // Вырезание плавающего выделения = «убрать призрак»: исходная сетка ещё не
+  // тронута, поэтому достаточно скопировать пиксели и отменить перенос.
+  if (state.floating) {
+    if (!copySelectionToClipboard()) return false;
+    cancelFloatingSelection();
+    return true;
+  }
+  if (!state.selection) return false;
+  const result = cutSelection(state.grid, state.selection);
+  if (!result) return false;
+  state = apply(state, { kind: "clipboard", clipboard: result.clipboard });
+  state = apply(state, { kind: "selection", rect: null });
+  commitEdit(result.grid);
+  toast(`Вырезано ${result.clipboard.w}×${result.clipboard.h}`);
+  return true;
+}
+
+function pasteClipboard(): boolean {
+  if (!inEdit()) return false;
+  const clipboard = state.clipboard;
+  if (!clipboard) {
+    toast("Буфер обмена пуст", true);
+    return false;
+  }
+  // Если есть выделение — вставляем в его левый верхний угол, иначе под курсор.
+  // При вставке за пределами полотна прижимаем к сетке.
+  let x = state.selection ? state.selection.x : state.ghostX;
+  let y = state.selection ? state.selection.y : state.ghostY;
+  if (!state.selection && !inGrid(state.ghostX, state.ghostY)) {
+    x = Math.floor((state.grid.width - clipboard.w) / 2);
+    y = Math.floor((state.grid.height - clipboard.h) / 2);
+  }
+  x = Math.max(0, Math.min(Math.max(0, state.grid.width - clipboard.w), x));
+  y = Math.max(0, Math.min(Math.max(0, state.grid.height - clipboard.h), y));
+  const floating: FloatingSelection = floatingFromClipboard(clipboard, x, y);
+  state = apply(state, { kind: "selection", rect: null });
+  state = apply(state, { kind: "floating", floating });
+  toast("Перетащите мышью · Enter — вставить · Esc — отмена");
+  return true;
+}
+
+function startSelectionMove(gx: number, gy: number): void {
+  const rect = state.selection;
+  if (!rect) return;
+  const floating = liftSelection(state.grid, rect);
+  if (!floating) return;
+  state = apply(state, { kind: "floating", floating });
+  selectDrag = {
+    kind: "move",
+    offsetX: gx - rect.x,
+    offsetY: gy - rect.y,
+    startX: gx,
+    startY: gy,
+    moved: false,
+    lifted: true,
+  };
 }
 
 // ---- pointer handling ----
@@ -224,6 +358,30 @@ canvas.addEventListener("mousemove", (e) => {
   state = apply(state, { kind: "ghostErase", on: e.buttons === 2 });
   panels.setCoords(gx, gy);
 
+  // Выделение: тянем новый прямоугольник или перемещаем плавающий призрак.
+  if (inEdit() && state.tool === "select") {
+    if (selectDrag?.kind === "rect") {
+      const rect = normalizeRect(
+        selectDrag.startX,
+        selectDrag.startY,
+        gx,
+        gy,
+        state.grid.width,
+        state.grid.height,
+      );
+      state = apply(state, { kind: "selection", rect });
+    } else if (selectDrag?.kind === "move" && state.floating) {
+      if (gx !== selectDrag.startX || gy !== selectDrag.startY) selectDrag.moved = true;
+      state = apply(state, {
+        kind: "floatingPos",
+        x: gx - selectDrag.offsetX,
+        y: gy - selectDrag.offsetY,
+      });
+    }
+    render(viewport(), state, canvas, ctx);
+    return;
+  }
+
   // ЛКМ тянет — рисует кистью, ПКМ тянет — стирает
   if (inEdit()) {
     if (e.buttons === 1 && state.tool === "brush") {
@@ -249,9 +407,16 @@ canvas.addEventListener("mousedown", (e) => {
     return;
   }
 
-  // right button: erase (no camera pan)
+  // right button: erase (no camera pan). У инструмента выделения — отмена
+  // плавающего призрака/выделения, чтобы не стирать схему случайно.
   if (e.button === 2) {
-    if (inEdit()) commitEdit(tools.eraseAt(state, gx, gy));
+    if (inEdit()) {
+      if (state.tool === "select") {
+        if (!cancelFloatingSelection()) clearSelectionState();
+      } else {
+        commitEdit(tools.eraseAt(state, gx, gy));
+      }
+    }
     state = apply(state, { kind: "ghostErase", on: true });
     render(viewport(), state, canvas, ctx);
     return;
@@ -266,6 +431,36 @@ canvas.addEventListener("mousedown", (e) => {
   if (state.tool === "pipette") {
     const a = tools.pipette(state, gx, gy);
     if (a) dispatch(a);
+    return;
+  }
+
+  if (state.tool === "select") {
+    if (state.floating) {
+      if (insideRect(state.floating, gx, gy)) {
+        selectDrag = {
+          kind: "move",
+          offsetX: gx - state.floating.x,
+          offsetY: gy - state.floating.y,
+          startX: gx,
+          startY: gy,
+          moved: false,
+          lifted: false,
+        };
+      } else {
+        toast("Enter — вставить · Esc — отмена");
+      }
+    } else if (state.selection && insideRect(state.selection, gx, gy)) {
+      startSelectionMove(gx, gy);
+    } else if (!inGrid(gx, gy)) {
+      clearSelectionState();
+    } else {
+      state = apply(state, {
+        kind: "selection",
+        rect: { x: gx, y: gy, w: 1, h: 1 },
+      });
+      selectDrag = { kind: "rect", startX: gx, startY: gy };
+    }
+    render(viewport(), state, canvas, ctx);
     return;
   }
 
@@ -318,10 +513,44 @@ window.addEventListener("keydown", (e) => {
   if (spaceDown) return;
 
   const k = e.key.toLowerCase();
+
+  // Буфер обмена выделения (внутренний, в памяти вкладки).
+  if (e.ctrlKey && k === "c") {
+    e.preventDefault();
+    if (copySelectionToClipboard()) render(viewport(), state, canvas, ctx);
+    return;
+  }
+  if (e.ctrlKey && k === "x") {
+    e.preventDefault();
+    if (cutSelectionToClipboard()) render(viewport(), state, canvas, ctx);
+    return;
+  }
+  if (e.ctrlKey && k === "v") {
+    e.preventDefault();
+    if (pasteClipboard()) render(viewport(), state, canvas, ctx);
+    return;
+  }
+
+  // Плавающее выделение можно двигать стрелками (Shift — на 10 клеток).
+  if (state.floating && inEdit() && k.startsWith("arrow")) {
+    e.preventDefault();
+    const step = e.shiftKey ? 10 : 1;
+    const dx = k === "arrowleft" ? -step : k === "arrowright" ? step : 0;
+    const dy = k === "arrowup" ? -step : k === "arrowdown" ? step : 0;
+    state = apply(state, {
+      kind: "floatingPos",
+      x: state.floating.x + dx,
+      y: state.floating.y + dy,
+    });
+    render(viewport(), state, canvas, ctx);
+    return;
+  }
+
   if (e.ctrlKey && k === "z") {
     e.preventDefault();
     const g = e.shiftKey ? undo.redo() : undo.undo();
     if (g) {
+      state = apply(state, { kind: "floating", floating: null });
       state = apply(state, { kind: "grid", grid: g });
       scheduleParse();
       saveToLocal(state.grid);
@@ -345,14 +574,20 @@ window.addEventListener("keydown", (e) => {
   switch (k) {
     case "p": dispatch({ kind: "tool", tool: "stamp" }); break;
     case "b": dispatch({ kind: "tool", tool: "brush" }); break;
+    case "m": dispatch({ kind: "tool", tool: "select" }); break;
     case "i": dispatch({ kind: "tool", tool: "pipette" }); break;
     case "r": dispatch({ kind: "stampRot" }); break;
     case "escape":
       if (!resizeOverlay.classList.contains("hidden")) closeResize();
-      else dispatch({ kind: "stampCancel" });
+      else if (cancelFloatingSelection()) render(viewport(), state, canvas, ctx);
+      else if (state.selection) {
+        state = apply(state, { kind: "selection", rect: null });
+        render(viewport(), state, canvas, ctx);
+      } else dispatch({ kind: "stampCancel" });
       break;
     case "enter":
       if (!resizeOverlay.classList.contains("hidden")) applyResize();
+      else if (commitFloatingSelection()) render(viewport(), state, canvas, ctx);
       break;
     case ".": if (state.ir) stepOnce(); break;
     // export
@@ -377,12 +612,20 @@ window.addEventListener("keyup", (e) => {
 });
 
 window.addEventListener("mouseup", () => {
+  // Клик по выделению без протяжки не должен оставлять «поднятый» призрак:
+  // возвращаем обычное выделение. Уже вставленный призрак (lifted=false)
+  // остаётся, пока его не применят Enter или не отменят Esc.
+  if (selectDrag?.kind === "move" && !selectDrag.moved && selectDrag.lifted) {
+    state = apply(state, { kind: "floating", floating: null });
+  }
+  selectDrag = null;
   panning = false;
   state = apply(state, { kind: "ghostErase", on: false });
 });
 window.addEventListener("blur", () => {
   panning = false;
   spaceDown = false;
+  selectDrag = null;
   state = apply(state, { kind: "ghostErase", on: false });
 });
 
@@ -584,6 +827,7 @@ clearBtn.addEventListener("click", () => {
   }
   disarmClear();
   commitEdit(createGrid2D(state.grid.width, state.grid.height));
+  clearSelectionState();
   resetSim();
 });
 
@@ -668,6 +912,7 @@ function applyResize(): void {
   // Режим — в edit, камеру не трогаем (пользователь остаётся где был).
   state = apply(state, { kind: "mode", mode: "edit" });
   commitEdit(resizeGridWithAnchor(state.grid, w, h));
+  clearSelectionState();
   resetSim();
 }
 

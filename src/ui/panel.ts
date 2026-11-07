@@ -7,6 +7,7 @@ import { loadPrefs, savePrefs } from "./prefs";
 import stampIcon from "../assets/stamp.svg?raw";
 import brushIcon from "../assets/brush.svg?raw";
 import pipetteIcon from "../assets/pipette.svg?raw";
+import selectionIcon from "../assets/selection.svg?raw";
 
 export interface PanelBind {
   selectTool: (t: ToolName) => void;
@@ -26,12 +27,14 @@ export function buildPanels(dispatch: PanelDispatch): PanelBind {
     stamp: el<HTMLButtonElement>("tool-stamp"),
     brush: el<HTMLButtonElement>("tool-brush"),
     pipette: el<HTMLButtonElement>("tool-pipette"),
+    select: el<HTMLButtonElement>("tool-select"),
   };
 
   const toolIcons: Record<ToolName, string> = {
     stamp: stampIcon,
     brush: brushIcon,
     pipette: pipetteIcon,
+    select: selectionIcon,
   };
 
   for (const [tool, btn] of Object.entries(toolBtns)) {

@@ -4,12 +4,39 @@ import { shapeForRole } from "../core/shapes";
 import type { Grid2D, IR, ParseError } from "../core/types";
 
 export type Mode = "edit" | "run";
-export type ToolName = "stamp" | "brush" | "pipette";
+export type ToolName = "stamp" | "brush" | "pipette" | "select";
 export type StampType =
   | "and" | "or" | "xor" | "not"
   | "high" | "bulb" | "clock"
   | "switch" | "mem"
   | "bridge";
+
+// Прямоугольное выделение в координатах сетки. Ширина/высота — в клетках,
+// x/y — левый верхний угол (включительно).
+export interface SelectionRect {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+// Буфер обмена: пиксели выделенной области. 0 — прозрачный пиксель (пустота):
+// при вставке/переносе он не стирает то, что уже нарисовано под ним.
+export interface ClipboardData {
+  w: number;
+  h: number;
+  pixels: number[][];
+}
+
+// «Плавающее» выделение — призрак, который двигается мышью/стрелками и
+// применяется к сетке только по Enter. source задан для переноса уже
+// нарисованной области (тогда при применении старый прямоугольник стирается),
+// и null для вставки из буфера.
+export interface FloatingSelection extends ClipboardData {
+  x: number;
+  y: number;
+  source: SelectionRect | null;
+}
 
 // Значение пикселя штампа: 0 = не трогать клетку, ERASE_STAMP = стереть в пусто,
 // иначе — цвет палитры (провод или тело компонента).
@@ -59,6 +86,9 @@ export interface State {
   ghostX: number;
   ghostY: number;
   ghostErase: boolean;
+  selection: SelectionRect | null;
+  floating: FloatingSelection | null;
+  clipboard: ClipboardData | null;
 }
 
 export type Action =
@@ -80,7 +110,11 @@ export type Action =
   | { kind: "mode"; mode: Mode }
   | { kind: "load"; grid: Grid2D; w: number; h: number }
   | { kind: "ghostPos"; x: number; y: number }
-  | { kind: "ghostErase"; on: boolean };
+  | { kind: "ghostErase"; on: boolean }
+  | { kind: "selection"; rect: SelectionRect | null }
+  | { kind: "floating"; floating: FloatingSelection | null }
+  | { kind: "floatingPos"; x: number; y: number }
+  | { kind: "clipboard"; clipboard: ClipboardData | null };
 
 export function initState(defaultW = 128, defaultH = 128): State {
   const grid = createGrid2D(defaultW, defaultH);
@@ -106,6 +140,9 @@ export function initState(defaultW = 128, defaultH = 128): State {
     ghostX: 0,
     ghostY: 0,
     ghostErase: false,
+    selection: null,
+    floating: null,
+    clipboard: null,
   };
 }
 
@@ -209,6 +246,19 @@ export function apply(s: State, a: Action): State {
 
     case "ghostErase":
       return s.ghostErase === a.on ? s : { ...s, ghostErase: a.on };
+
+    case "selection":
+      return { ...s, selection: a.rect };
+
+    case "floating":
+      return { ...s, floating: a.floating };
+
+    case "floatingPos":
+      if (!s.floating) return s;
+      return { ...s, floating: { ...s.floating, x: a.x, y: a.y } };
+
+    case "clipboard":
+      return { ...s, clipboard: a.clipboard };
 
     default:
       return s;

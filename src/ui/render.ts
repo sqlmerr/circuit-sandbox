@@ -135,6 +135,18 @@ export function render(viewport: Viewport, s: State, _canvas: HTMLCanvasElement,
     overlayCells(ctx, cam, w.cells, "rgba(255,200,0,0.12)");
   }
 
+  // Выделение и его «плавающая» копия — только в режиме редактирования.
+  // Плавающее выделение не меняет сетку: это призрак, который применяется
+  // по Enter (см. ui/selection.ts и main.ts).
+  if (mode === "edit") {
+    if (s.floating) {
+      drawFloating(ctx, cam, s.floating);
+      drawSelectionBorder(ctx, cam, s.floating, false);
+    } else if (s.selection) {
+      drawSelectionBorder(ctx, cam, s.selection, true);
+    }
+  }
+
   // Тонкая рамка по границам полотна (= размер изображения). Пустые клетки и
   // фон за холстом одного цвета, поэтому без рамки край не виден.
   ctx.lineWidth = 1;
@@ -145,6 +157,55 @@ export function render(viewport: Viewport, s: State, _canvas: HTMLCanvasElement,
     width * cam.scale + 1,
     height * cam.scale + 1,
   );
+}
+
+function drawFloating(
+  ctx: CanvasRenderingContext2D,
+  cam: Camera,
+  floating: { x: number; y: number; w: number; h: number; pixels: number[][] },
+): void {
+  for (let dy = 0; dy < floating.h; dy++) {
+    for (let dx = 0; dx < floating.w; dx++) {
+      const idx = floating.pixels[dy][dx];
+      if (idx === 0) continue;
+      const [r, g, b] = toRgb(idx);
+      ctx.fillStyle = `rgba(${r},${g},${b},0.72)`;
+      ctx.fillRect(
+        (floating.x + dx) * cam.scale + cam.ox,
+        (floating.y + dy) * cam.scale + cam.oy,
+        cam.scale,
+        cam.scale,
+      );
+    }
+  }
+}
+
+function drawSelectionBorder(
+  ctx: CanvasRenderingContext2D,
+  cam: Camera,
+  rect: { x: number; y: number; w: number; h: number },
+  fill: boolean,
+): void {
+  const x = rect.x * cam.scale + cam.ox;
+  const y = rect.y * cam.scale + cam.oy;
+  const w = rect.w * cam.scale;
+  const h = rect.h * cam.scale;
+  ctx.save();
+  if (fill) {
+    ctx.fillStyle = "rgba(140,180,255,0.08)";
+    ctx.fillRect(x, y, w, h);
+  }
+  // тёмная подложка + «муравьиная дорожка» поверх, чтобы рамка была видна
+  // и на светлых, и на тёмных пикселях схемы
+  ctx.lineWidth = 1;
+  ctx.setLineDash([]);
+  ctx.strokeStyle = "rgba(0,0,0,0.85)";
+  ctx.strokeRect(x - 0.5, y - 0.5, w + 1, h + 1);
+  ctx.strokeStyle = "rgba(255,255,255,0.95)";
+  ctx.setLineDash([4, 4]);
+  ctx.lineDashOffset = -((performance.now() / 80) % 8);
+  ctx.strokeRect(x - 0.5, y - 0.5, w + 1, h + 1);
+  ctx.restore();
 }
 
 function overlayCells(
