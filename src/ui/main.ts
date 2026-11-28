@@ -18,6 +18,8 @@ import { parse } from "../core/parse";
 import { createSim, step as simStep } from "../core/sim";
 import { createGrid2D } from "../core/types";
 import type { SimState, Grid2D } from "../core/types";
+import { buildInspectIndex, describeCell, formatHitSummary } from "../core/inspect";
+import type { InspectHit } from "../core/inspect";
 import {
   downloadPNG,
   downloadJSON,
@@ -38,6 +40,7 @@ type SimCtx = { sim: SimState; dirty: boolean };
 
 const canvas = document.getElementById("viewport") as HTMLCanvasElement;
 const ctx = canvas.getContext("2d")!;
+const inspectTooltip = document.getElementById("inspect-tooltip") as HTMLElement;
 
 let state: State = initState();
 const undo = new UndoStack();
@@ -93,6 +96,38 @@ function syncPanels(): void {
   ]);
   if (state.stamp) panels.selectStamp(state.stamp.type);
   simPlay.textContent = state.sim.running ? "⏸" : "▶";
+  syncInspectPanel();
+}
+
+function currentInspectHit(pos: { x: number; y: number } | null): InspectHit | null {
+  if (!pos || !state.ir || !state.netMap || !state.netMapV) return null;
+  if (pos.x < 0 || pos.y < 0 || pos.x >= state.grid.width || pos.y >= state.grid.height) return null;
+  return describeCell(state.grid, state.ir, state.inspectIndex, state.netMap, state.netMapV, pos.x, pos.y, simCtx.sim);
+}
+
+function syncInspectPanel(): void {
+  if (!panels) return;
+  const pinned = currentInspectHit(state.inspect.pinned);
+  const hover = state.tool === "inspect" ? currentInspectHit(state.inspect.hover) : null;
+  panels.setInspect(pinned ?? hover, Boolean(pinned));
+}
+
+function updateInspectTooltip(clientX: number, clientY: number): void {
+  const hover = state.tool === "inspect" ? currentInspectHit(state.inspect.hover) : null;
+  if (!hover) {
+    inspectTooltip.classList.add("hidden");
+    return;
+  }
+  inspectTooltip.textContent = formatHitSummary(hover) + `\n(${hover.x}, ${hover.y})`;
+  inspectTooltip.classList.remove("hidden");
+  const pad = 14;
+  const rect = inspectTooltip.getBoundingClientRect();
+  let x = clientX + pad;
+  let y = clientY + pad;
+  if (x + rect.width > window.innerWidth - 8) x = clientX - rect.width - 8;
+  if (y + rect.height > window.innerHeight - 8) y = clientY - rect.height - 8;
+  inspectTooltip.style.left = `${Math.max(8, x)}px`;
+  inspectTooltip.style.top = `${Math.max(8, y)}px`;
 }
 
 // ---- live parsing (debounced) ----
@@ -103,10 +138,12 @@ function scheduleParse(): void {
 }
 function doParse(): void {
   parseTimer = null;
-  const { ir, errors, warnings, netMap } = parse(state.grid);
-  state = apply(state, { kind: "parse", ir, errors, warnings, netMap });
+  const { ir, errors, warnings, netMap, netMapV } = parse(state.grid);
+  const inspectIndex = buildInspectIndex(ir);
+  state = apply(state, { kind: "parse", ir, errors, warnings, netMap, netMapV, inspectIndex });
   simCtx.dirty = true;
   syncPanels();
+  syncInspectPanel();
 }
 
 // ---- sim ----
@@ -146,6 +183,8 @@ function loadGrid(grid: Grid2D): void {
   state = apply(state, { kind: "mode", mode: "edit" });
   state = apply(state, { kind: "grid", grid });
   clearSelectionState();
+  state = apply(state, { kind: "inspectPin", pos: null });
+  state = apply(state, { kind: "inspectHover", pos: null });
   saveToLocal(grid);
   syncPanels();
   fitView();
@@ -357,6 +396,10 @@ canvas.addEventListener("mousemove", (e) => {
   // ПКМ тянет — стирает, значит призрак кисти показывает «стереть», а не цвет
   state = apply(state, { kind: "ghostErase", on: e.buttons === 2 });
   panels.setCoords(gx, gy);
+  if (state.tool === "inspect") {
+    state = apply(state, { kind: "inspectHover", pos: inGrid(gx, gy) ? { x: gx, y: gy } : null });
+  }
+  updateInspectTooltip(e.clientX, e.clientY);
 
   // Выделение: тянем новый прямоугольник или перемещаем плавающий призрак.
   if (inEdit() && state.tool === "select") {
@@ -413,6 +456,10 @@ canvas.addEventListener("mousedown", (e) => {
     if (inEdit()) {
       if (state.tool === "select") {
         if (!cancelFloatingSelection()) clearSelectionState();
+      } else if (state.tool === "inspect") {
+        state = apply(state, { kind: "inspectPin", pos: null });
+        syncInspectPanel();
+        updateInspectTooltip(e.clientX, e.clientY);
       } else {
         commitEdit(tools.eraseAt(state, gx, gy));
       }
@@ -423,14 +470,36 @@ canvas.addEventListener("mousedown", (e) => {
   }
 
   if (!inEdit()) {
-    // run-режим: клик по SWITCH/HIGH переключает его значение (в т.ч. на паузе)
-    if (e.button === 0) toggleRunInput(gx, gy);
+    // run-режим: клик по SWITCH/HIGH переключает его значение (в т.ч. на паузе),
+    // но инструмент «Инспектор» перехватывает клик для показа информации.
+    if (e.button === 0) {
+      if (state.tool === "inspect") {
+        const pos = inGrid(gx, gy) ? { x: gx, y: gy } : null;
+        const same = state.inspect.pinned?.x === pos?.x && state.inspect.pinned?.y === pos?.y;
+        state = apply(state, { kind: "inspectPin", pos: same ? null : pos });
+        syncInspectPanel();
+        updateInspectTooltip(e.clientX, e.clientY);
+        render(viewport(), state, canvas, ctx);
+      } else {
+        toggleRunInput(gx, gy);
+      }
+    }
     return;
   }
 
   if (state.tool === "pipette") {
     const a = tools.pipette(state, gx, gy);
     if (a) dispatch(a);
+    return;
+  }
+
+  if (state.tool === "inspect") {
+    const pos = inGrid(gx, gy) ? { x: gx, y: gy } : null;
+    const same = state.inspect.pinned?.x === pos?.x && state.inspect.pinned?.y === pos?.y;
+    state = apply(state, { kind: "inspectPin", pos: same ? null : pos });
+    syncInspectPanel();
+    updateInspectTooltip(e.clientX, e.clientY);
+    render(viewport(), state, canvas, ctx);
     return;
   }
 
@@ -576,12 +645,17 @@ window.addEventListener("keydown", (e) => {
     case "b": dispatch({ kind: "tool", tool: "brush" }); break;
     case "m": dispatch({ kind: "tool", tool: "select" }); break;
     case "i": dispatch({ kind: "tool", tool: "pipette" }); break;
+    case "q": dispatch({ kind: "tool", tool: "inspect" }); break;
     case "r": dispatch({ kind: "stampRot" }); break;
     case "escape":
       if (!resizeOverlay.classList.contains("hidden")) closeResize();
       else if (cancelFloatingSelection()) render(viewport(), state, canvas, ctx);
       else if (state.selection) {
         state = apply(state, { kind: "selection", rect: null });
+        render(viewport(), state, canvas, ctx);
+      } else if (state.inspect.pinned) {
+        state = apply(state, { kind: "inspectPin", pos: null });
+        syncInspectPanel();
         render(viewport(), state, canvas, ctx);
       } else dispatch({ kind: "stampCancel" });
       break;
@@ -828,6 +902,7 @@ clearBtn.addEventListener("click", () => {
   disarmClear();
   commitEdit(createGrid2D(state.grid.width, state.grid.height));
   clearSelectionState();
+  state = apply(state, { kind: "inspectPin", pos: null });
   resetSim();
 });
 
@@ -972,6 +1047,7 @@ function loop(now: number): void {
     lastTick = now;
     stepOnce();
   }
+  if (state.tool === "inspect" || state.inspect.pinned) syncInspectPanel();
   render(viewport(), state, canvas, ctx);
   requestAnimationFrame(loop);
 }

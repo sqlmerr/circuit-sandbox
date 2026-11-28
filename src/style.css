@@ -473,3 +473,35 @@ body.hide-ui #ui-show {
   justify-content: flex-end;
   gap: 6px;
 }
+
+/* ---------- inspect ---------- */
+#panel-inspect .panel-body { gap: 8px; }
+.inspect-empty { color: #888; font-size: 11px; line-height: 1.4; }
+.inspect-body { display: flex; flex-direction: column; gap: 6px; font-size: 11px; }
+.inspect-title { display: flex; align-items: center; gap: 6px; font-weight: bold; color: #f0f0f0; font-size: 12px; }
+.inspect-dot { width: 10px; height: 10px; border-radius: 2px; border: 1px solid rgba(255,255,255,0.25); flex: 0 0 auto; }
+.inspect-pin { margin-left: auto; font-size: 10px; color: #8fd3ff; font-weight: normal; }
+.inspect-desc { color: #bbb; line-height: 1.35; }
+.inspect-kv { display: flex; flex-direction: column; gap: 2px; }
+.inspect-row { display: flex; gap: 8px; align-items: baseline; }
+.inspect-k { color: #888; min-width: 88px; flex: 0 0 auto; }
+.inspect-v { color: #ddd; word-break: break-word; }
+.inspect-legend { display: flex; gap: 10px; font-size: 10px; color: #aaa; }
+.legend-in { color: #7CFF7C; }
+.legend-out { color: #7CC8FF; }
+
+#inspect-tooltip {
+  position: fixed;
+  z-index: 45;
+  pointer-events: none;
+  max-width: 320px;
+  padding: 6px 8px;
+  background: rgba(20, 20, 20, 0.96);
+  border: 1px solid #555;
+  border-radius: 5px;
+  box-shadow: 0 4px 14px rgba(0,0,0,0.45);
+  color: #e8e8e8;
+  font: 11px/1.35 monospace;
+  white-space: pre-line;
+}
+#inspect-tooltip.hidden { display: none; }

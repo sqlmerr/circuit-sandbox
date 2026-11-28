@@ -2,7 +2,7 @@ export interface UiPrefs {
   collapsed: Record<string, boolean>;
   uiScale: number;
   uiHidden: boolean;
-  tool: "stamp" | "brush" | "pipette" | "select";
+  tool: "stamp" | "brush" | "pipette" | "select" | "inspect";
 }
 
 const KEY = "pixel-logic-ui";
@@ -28,7 +28,7 @@ export function loadPrefs(): UiPrefs {
       uiScale: clampScale(p.uiScale ?? 1),
       uiHidden: p.uiHidden ?? false,
       tool:
-        p.tool === "stamp" || p.tool === "pipette" || p.tool === "brush" || p.tool === "select"
+        p.tool === "stamp" || p.tool === "pipette" || p.tool === "brush" || p.tool === "select" || p.tool === "inspect"
           ? p.tool
           : "brush",
     };

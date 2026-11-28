@@ -2,7 +2,7 @@ import { roleOf } from "./palette";
 import type { Role } from "./palette";
 import { matchesShape, shapeForRole, shapePorts } from "./shapes";
 import type { ShapePorts, Side as ShapeSide } from "./shapes";
-import type { Grid2D, ParseResult, ParseError, IR } from "./types";
+import type { Grid2D, ParseResult, ParseError, IR, PinLoc } from "./types";
 
 const COMPONENT_ROLES = new Set<Role>([
   "and",
@@ -523,6 +523,8 @@ export function parse(grid: Grid2D): ParseResult {
     else drivenBy.set(net, new Set([bodyIdx]));
   };
 
+  const toLocs = (ps: Pin[]): PinLoc[] => ps.map((p) => ({ net: p.net, x: p.cx, y: p.cy, side: p.side }));
+
   // Валидирует пины тела по его типу и кладёт компонент в IR.
   // Возвращает сеть, которую тело приводит само, либо null при ошибке.
   const emit = (e: BodyEntry, inputs: Pin[], outputs: Pin[]): number | null => {
@@ -542,7 +544,7 @@ export function parse(grid: Grid2D): ParseResult {
           });
           return null;
         }
-        ir.gates.push({ type: e.role, ins: inputNets, out: outputNets[0], cells: e.body });
+        ir.gates.push({ type: e.role, ins: inputNets, out: outputNets[0], cells: e.body, inPins: toLocs(inputs), outPins: toLocs(outputs) });
         return outputNets[0];
       }
       case "bulb": {
@@ -554,7 +556,7 @@ export function parse(grid: Grid2D): ParseResult {
           });
           return null;
         }
-        ir.bulbs.push({ net: inputNets[0], cells: e.body });
+        ir.bulbs.push({ net: inputNets[0], cells: e.body, inPins: toLocs(inputs) });
         return null;
       }
       case "clock":
@@ -577,10 +579,11 @@ export function parse(grid: Grid2D): ParseResult {
           return null;
         }
         const net = outputNets[0];
+        const outPins = toLocs(outputs);
         if (e.role === "clock") {
-          ir.clocks.push({ net, cells: e.body });
+          ir.clocks.push({ net, cells: e.body, outPins });
         } else {
-          ir.consts.push({ net, value: 1, cells: e.body });
+          ir.consts.push({ net, value: 1, cells: e.body, outPins });
         }
         return net;
       }
@@ -604,7 +607,7 @@ export function parse(grid: Grid2D): ParseResult {
           return null;
         }
         const swNet = outputNets[0];
-        ir.switches.push({ net: swNet, cells: e.body });
+        ir.switches.push({ net: swNet, cells: e.body, outPins: toLocs(outputs) });
         return swNet;
       }
       case "mem": {
@@ -626,7 +629,7 @@ export function parse(grid: Grid2D): ParseResult {
           });
           return null;
         }
-        ir.memories.push({ in: inputNets[0], out: outputNets[0], cells: e.body });
+        ir.memories.push({ in: inputNets[0], out: outputNets[0], cells: e.body, inPins: toLocs(inputs), outPins: toLocs(outputs) });
         return outputNets[0];
       }
       default:
@@ -744,7 +747,7 @@ export function parse(grid: Grid2D): ParseResult {
     if (drivenNet !== null) markDriven(drivenNet, entry.bodyIdx);
   }
 
-  return { ir, errors, warnings, netMap };
+  return { ir, errors, warnings, netMap, netMapV };
 }
 
 function maxDim(body: [number, number][], which: "w" | "h"): number {

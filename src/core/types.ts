@@ -33,33 +33,47 @@ export interface ParseError {
 }
 
 export type GateType = "and" | "or" | "xor" | "not";
+export type Side = "N" | "S" | "E" | "W";
+
+export interface PinLoc {
+  net: number;
+  x: number;
+  y: number;
+  side: Side;
+}
 
 export interface Gate {
   type: GateType;
   ins: number[];
   out: number;
   cells: [number, number][];
+  inPins?: PinLoc[];
+  outPins?: PinLoc[];
 }
 
 export interface Clock {
   net: number;
   cells: [number, number][];
+  outPins?: PinLoc[];
 }
 
 export interface Const {
   net: number;
   value: 0 | 1;
   cells: [number, number][];
+  outPins?: PinLoc[];
 }
 
 export interface Bulb {
   net: number;
   cells: [number, number][];
+  inPins?: PinLoc[];
 }
 
 export interface Switch {
   net: number;
   cells: [number, number][];
+  outPins?: PinLoc[];
 }
 
 // Ячейка памяти — T-триггер: по фронту 0→1 на входе `in` значение выхода `out`
@@ -68,6 +82,8 @@ export interface Memory {
   in: number;
   out: number;
   cells: [number, number][];
+  inPins?: PinLoc[];
+  outPins?: PinLoc[];
 }
 
 export interface IR {
@@ -87,6 +103,9 @@ export interface ParseResult {
   errors: ParseError[];
   warnings: ParseError[];
   netMap: Int32Array;
+  // Вертикальная сеть для клеток-перекрёстка «+» и мостов: N/S-примыкание
+  // читает netMapV, E/W — netMap. Нужно инспектору для корректной подсветки H/V.
+  netMapV: Int32Array;
 }
 
 /**

@@ -2,9 +2,10 @@ import { createGrid2D } from "../core/types";
 import { roleOf } from "../core/palette";
 import { shapeForRole } from "../core/shapes";
 import type { Grid2D, IR, ParseError } from "../core/types";
+import type { InspectIndex } from "../core/inspect";
 
 export type Mode = "edit" | "run";
-export type ToolName = "stamp" | "brush" | "pipette" | "select";
+export type ToolName = "stamp" | "brush" | "pipette" | "select" | "inspect";
 export type StampType =
   | "and" | "or" | "xor" | "not"
   | "high" | "bulb" | "clock"
@@ -71,6 +72,11 @@ export interface StampState {
   pixels: number[][];
 }
 
+export interface InspectState {
+  hover: { x: number; y: number } | null;
+  pinned: { x: number; y: number } | null;
+}
+
 export interface State {
   grid: Grid2D;
   cam: Camera;
@@ -80,6 +86,9 @@ export interface State {
   sim: SimView;
   ir: IR | null;
   netMap: Int32Array | null;
+  netMapV: Int32Array | null;
+  inspectIndex: InspectIndex | null;
+  inspect: InspectState;
   errors: ParseError[];
   warnings: ParseError[];
   stamp: StampState | null;
@@ -106,7 +115,7 @@ export type Action =
   | { kind: "simTick"; cur: Uint8Array; t: number; switches: Uint8Array }
   | { kind: "simSwitches"; switches: Uint8Array }
   | { kind: "simReset" }
-  | { kind: "parse"; ir: IR; errors: ParseError[]; warnings: ParseError[]; netMap: Int32Array }
+  | { kind: "parse"; ir: IR; errors: ParseError[]; warnings: ParseError[]; netMap: Int32Array; netMapV: Int32Array; inspectIndex: InspectIndex | null }
   | { kind: "mode"; mode: Mode }
   | { kind: "load"; grid: Grid2D; w: number; h: number }
   | { kind: "ghostPos"; x: number; y: number }
@@ -114,7 +123,9 @@ export type Action =
   | { kind: "selection"; rect: SelectionRect | null }
   | { kind: "floating"; floating: FloatingSelection | null }
   | { kind: "floatingPos"; x: number; y: number }
-  | { kind: "clipboard"; clipboard: ClipboardData | null };
+  | { kind: "clipboard"; clipboard: ClipboardData | null }
+  | { kind: "inspectHover"; pos: { x: number; y: number } | null }
+  | { kind: "inspectPin"; pos: { x: number; y: number } | null };
 
 export function initState(defaultW = 128, defaultH = 128): State {
   const grid = createGrid2D(defaultW, defaultH);
@@ -134,6 +145,9 @@ export function initState(defaultW = 128, defaultH = 128): State {
     sim: initialSim,
     ir: null,
     netMap: null,
+    netMapV: null,
+    inspectIndex: null,
+    inspect: { hover: null, pinned: null },
     errors: [],
     warnings: [],
     stamp: makeStamp("and"),
@@ -178,7 +192,12 @@ export function apply(s: State, a: Action): State {
       return { ...s, cam: a.cam };
 
     case "tool":
-      return { ...s, tool: a.tool, stamp: a.tool === "stamp" ? s.stamp : null };
+      return {
+        ...s,
+        tool: a.tool,
+        stamp: a.tool === "stamp" ? s.stamp : null,
+        inspect: a.tool === "inspect" ? s.inspect : { ...s.inspect, hover: null },
+      };
 
     case "brushColor":
       return { ...s, brushColor: a.color };
@@ -226,7 +245,7 @@ export function apply(s: State, a: Action): State {
       };
 
     case "parse":
-      return { ...s, ir: a.ir, errors: a.errors, warnings: a.warnings, netMap: a.netMap };
+      return { ...s, ir: a.ir, errors: a.errors, warnings: a.warnings, netMap: a.netMap, netMapV: a.netMapV, inspectIndex: a.inspectIndex };
 
     case "mode":
       if (a.mode === "run" && !s.ir) return s;
@@ -259,6 +278,18 @@ export function apply(s: State, a: Action): State {
 
     case "clipboard":
       return { ...s, clipboard: a.clipboard };
+
+    case "inspectHover": {
+      const prev = s.inspect.hover;
+      if (prev?.x === a.pos?.x && prev?.y === a.pos?.y) return s;
+      return { ...s, inspect: { ...s.inspect, hover: a.pos } };
+    }
+
+    case "inspectPin": {
+      const prev = s.inspect.pinned;
+      if (prev?.x === a.pos?.x && prev?.y === a.pos?.y) return s;
+      return { ...s, inspect: { ...s.inspect, pinned: a.pos } };
+    }
 
     default:
       return s;

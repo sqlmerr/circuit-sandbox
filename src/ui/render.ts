@@ -1,6 +1,8 @@
 import { toRgb, WIRE_INDEX } from "../core/palette";
 import type { State, Camera } from "./state";
 import type { Viewport } from "./camera";
+import { describeCell } from "../core/inspect";
+import type { InspectHit } from "../core/inspect";
 
 const WIRE_ON_BRIGHTNESS = 1.5;
 const BULB_OFF_BRIGHTNESS = 0.3;
@@ -135,6 +137,10 @@ export function render(viewport: Viewport, s: State, _canvas: HTMLCanvasElement,
     overlayCells(ctx, cam, w.cells, "rgba(255,200,0,0.12)");
   }
 
+  // Инспектор: подсветка структуры и пины входов/выходов.
+  const inspectHits = collectInspectHits(s);
+  for (const hit of inspectHits) drawInspectHit(ctx, cam, hit);
+
   // Выделение и его «плавающая» копия — только в режиме редактирования.
   // Плавающее выделение не меняет сетку: это призрак, который применяется
   // по Enter (см. ui/selection.ts и main.ts).
@@ -146,6 +152,8 @@ export function render(viewport: Viewport, s: State, _canvas: HTMLCanvasElement,
       drawSelectionBorder(ctx, cam, s.selection, true);
     }
   }
+
+  for (const hit of inspectHits) drawInspectPins(ctx, cam, hit);
 
   // Тонкая рамка по границам полотна (= размер изображения). Пустые клетки и
   // фон за холстом одного цвета, поэтому без рамки край не виден.
@@ -272,4 +280,70 @@ function drawBrushGhost(ctx: CanvasRenderingContext2D, cam: Camera, s: State) {
   ctx.strokeStyle = "rgba(255,255,255,0.35)";
   ctx.lineWidth = 1;
   ctx.strokeRect(sx + 0.5, sy + 0.5, cam.scale - 1, cam.scale - 1);
+}
+
+function collectInspectHits(s: State): InspectHit[] {
+  if (s.tool !== "inspect") return [];
+  const hits: InspectHit[] = [];
+  const seen = new Set<string>();
+  const add = (pos: { x: number; y: number } | null) => {
+    if (!pos) return;
+    const k = `${pos.x},${pos.y}`;
+    if (seen.has(k)) return;
+    seen.add(k);
+    hits.push(describeCell(s.grid, s.ir, s.inspectIndex, s.netMap, s.netMapV, pos.x, pos.y, { cur: s.sim.cur }));
+  };
+  add(s.inspect.pinned);
+  add(s.inspect.hover);
+  return hits;
+}
+
+function drawInspectHit(ctx: CanvasRenderingContext2D, cam: Camera, hit: InspectHit): void {
+  if (hit.secondaryCells && hit.secondaryCells.length > 0) {
+    overlayCells(ctx, cam, hit.secondaryCells, "rgba(120, 190, 255, 0.10)");
+  }
+  overlayCells(ctx, cam, hit.highlightCells, "rgba(120, 220, 255, 0.18)");
+  // Акцент на выбранной клетке
+  ctx.strokeStyle = "rgba(255,255,255,0.9)";
+  ctx.lineWidth = 1;
+  ctx.strokeRect(hit.x * cam.scale + cam.ox + 0.5, hit.y * cam.scale + cam.oy + 0.5, cam.scale - 1, cam.scale - 1);
+}
+
+function drawInspectPins(ctx: CanvasRenderingContext2D, cam: Camera, hit: InspectHit): void {
+  if (hit.kind !== "component" && hit.kind !== "pin-out") return;
+  const pins = hit.kind === "component" ? hit.component.pins : [];
+  for (const p of pins) drawPinMarker(ctx, cam, p.x, p.y, p.kind);
+  if (hit.kind === "pin-out" && hit.component) {
+    for (const p of hit.component.pins) drawPinMarker(ctx, cam, p.x, p.y, p.kind);
+  }
+}
+
+function drawPinMarker(ctx: CanvasRenderingContext2D, cam: Camera, x: number, y: number, kind: "in" | "out"): void {
+  // Фиксированный размер пин-маркера: НЕ зависит от зума (cam.scale).
+  // Кружок и буква I/O сохраняют одинаковые пиксельные размеры при любом приближении.
+  const s = cam.scale;
+  const px = x * s + cam.ox;
+  const py = y * s + cam.oy;
+  const cx = px + s / 2; // позиция в середине клетки (сама позиция естественно следует за зумом)
+  const cy = py + s / 2;
+
+  const r = 4; // фиксированный радиус кружка
+  const lineWidth = 1; // фиксированная обводка
+  const font = "bold 8px monospace"; // фиксированный шрифт буквы
+
+  ctx.save();
+  ctx.fillStyle = kind === "in" ? "rgba(124,255,124,0.95)" : "rgba(124,200,255,0.95)";
+  ctx.strokeStyle = "rgba(0,0,0,0.75)";
+  ctx.lineWidth = lineWidth;
+  ctx.beginPath();
+  ctx.arc(cx, cy, r, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.fillStyle = "#000";
+  ctx.font = font;
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillText(kind === "in" ? "I" : "O", cx, cy + 0.5);
+  ctx.restore();
 }
