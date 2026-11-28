@@ -4,8 +4,8 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <title>Pixel Logic Circuits</title>
-  <script type="module" crossorigin src="/circuit-sandbox/assets/index-CFjK48qP.js"></script>
-  <link rel="stylesheet" crossorigin href="/circuit-sandbox/assets/index-BkU0ZM4X.css">
+  <script type="module" crossorigin src="/circuit-sandbox/assets/index-DLVrvMQR.js"></script>
+  <link rel="stylesheet" crossorigin href="/circuit-sandbox/assets/index-EoUfr8PU.css">
 </head>
 <body>
   <canvas id="viewport"></canvas>
@@ -19,6 +19,7 @@
           <button id="tool-select" class="tool-btn" title="Выделение (M): Ctrl+C / Ctrl+X / Ctrl+V, Enter — применить">M</button>
           <button id="tool-stamp" class="tool-btn" title="Штамп (P)">S</button>
           <button id="tool-pipette" class="tool-btn" title="Пипетка (I)">I</button>
+          <button id="tool-inspect" class="tool-btn" title="Инспектор (Q): наведи или нажми на пиксель, чтобы увидеть структуру, сеть и входы/выходы">Q</button>
         </div>
         <div class="row">
           <button id="tool-clear" class="btn danger" title="Удалить всё полотно (нужно подтвердить)">Очистить</button>
@@ -56,6 +57,13 @@
           <input type="range" id="sim-speed-slider" min="1" max="60" value="10" />
           <span id="sim-speed-val">10</span>
         </label>
+      </div>
+    </div>
+
+    <div id="panel-inspect" class="panel" data-panel="inspect">
+      <div class="panel-header"><span>Инспектор</span><button class="collapse-btn" title="Свернуть">▾</button></div>
+      <div class="panel-body">
+        <div id="inspect-body" class="inspect-empty">Наведи или нажми инструментом «Инспектор» (Q) на пиксель схемы.</div>
       </div>
     </div>
 
@@ -111,6 +119,7 @@
     </div>
   </div>
 
+  <div id="inspect-tooltip" class="hidden"></div>
   <button id="ui-show" title="Показать интерфейс (H)">☰</button>
 
   <div id="resize-overlay" class="hidden">
