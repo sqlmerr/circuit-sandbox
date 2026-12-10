@@ -77,6 +77,19 @@ export interface InspectState {
   pinned: { x: number; y: number } | null;
 }
 
+/**
+ * Вид активного уровня для рендера/панелей. В песочнице null.
+ * locked — карта закреплённых клеток стартовой сетки уровня;
+ * allowedColors/allowedStamps — ограничения инструментов.
+ */
+export interface LevelView {
+  locked: Uint8Array;
+  allowedColors: number[];
+  allowedStamps: StampType[];
+  active: boolean;
+  won: boolean;
+}
+
 export interface State {
   grid: Grid2D;
   cam: Camera;
@@ -98,6 +111,7 @@ export interface State {
   selection: SelectionRect | null;
   floating: FloatingSelection | null;
   clipboard: ClipboardData | null;
+  level: LevelView | null;
 }
 
 export type Action =
@@ -125,7 +139,8 @@ export type Action =
   | { kind: "floatingPos"; x: number; y: number }
   | { kind: "clipboard"; clipboard: ClipboardData | null }
   | { kind: "inspectHover"; pos: { x: number; y: number } | null }
-  | { kind: "inspectPin"; pos: { x: number; y: number } | null };
+  | { kind: "inspectPin"; pos: { x: number; y: number } | null }
+  | { kind: "level"; level: LevelView | null };
 
 export function initState(defaultW = 128, defaultH = 128): State {
   const grid = createGrid2D(defaultW, defaultH);
@@ -157,6 +172,7 @@ export function initState(defaultW = 128, defaultH = 128): State {
     selection: null,
     floating: null,
     clipboard: null,
+    level: null,
   };
 }
 
@@ -290,6 +306,9 @@ export function apply(s: State, a: Action): State {
       if (prev?.x === a.pos?.x && prev?.y === a.pos?.y) return s;
       return { ...s, inspect: { ...s.inspect, pinned: a.pos } };
     }
+
+    case "level":
+      return { ...s, level: a.level };
 
     default:
       return s;

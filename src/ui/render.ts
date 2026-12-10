@@ -22,7 +22,7 @@ function ensureOffscreen(w: number, h: number) {
 
 export function render(viewport: Viewport, s: State, _canvas: HTMLCanvasElement, ctx: CanvasRenderingContext2D) {
   const { cw, ch } = viewport;
-  const { grid, cam, mode, errors, warnings, stamp, sim, ir, netMap } = s;
+  const { grid, cam, mode, errors, warnings, stamp, sim, ir, netMap, level } = s;
   const { width, height, data } = grid;
 
   ctx.fillStyle = "#2b2b2b";
@@ -115,10 +115,14 @@ export function render(viewport: Viewport, s: State, _canvas: HTMLCanvasElement,
   ctx.imageSmoothingEnabled = false;
   ctx.drawImage(offscreen!, cam.ox, cam.oy, width * cam.scale, height * cam.scale);
 
+  // В уровне граница закреплённых клеток подсвечена красным: видно, что менять
+  // нельзя. В run-режиме подсказка не нужна и только мешает.
+  if (level?.active && mode === "edit") {
+    drawLockedOutline(ctx, cam, level.locked, width, height);
+  }
+
   if (stamp && mode === "edit") {
     ctx.globalAlpha = 0.5;
-    const color = stampColor(firstStampPixel(stamp.pixels));
-    ctx.fillStyle = color;
     drawStampGhost(ctx, cam, s);
     ctx.globalAlpha = 1.0;
   }
@@ -135,6 +139,10 @@ export function render(viewport: Viewport, s: State, _canvas: HTMLCanvasElement,
   }
   for (const w of warnings) {
     overlayCells(ctx, cam, w.cells, "rgba(255,200,0,0.12)");
+  }
+
+  if (ir && ir.goals.length > 0) {
+    drawGoals(ctx, cam, ir.goals, sim.cur, isRun);
   }
 
   // Инспектор: подсветка структуры и пины входов/выходов.
@@ -166,6 +174,77 @@ export function render(viewport: Viewport, s: State, _canvas: HTMLCanvasElement,
     height * cam.scale + 1,
   );
 }
+
+function drawLockedOutline(
+  ctx: CanvasRenderingContext2D,
+  cam: Camera,
+  locked: Uint8Array,
+  width: number,
+  height: number,
+): void {
+  const s = cam.scale;
+  ctx.save();
+  ctx.strokeStyle = "rgba(255,80,80,0.35)";
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const i = y * width + x;
+      if (!locked[i]) continue;
+      const px = x * s + cam.ox;
+      const py = y * s + cam.oy;
+      const left = x === 0 || !locked[i - 1];
+      const right = x === width - 1 || !locked[i + 1];
+      const up = y === 0 || !locked[i - width];
+      const down = y === height - 1 || !locked[i + width];
+      if (left) {
+        ctx.moveTo(px + 0.5, py);
+        ctx.lineTo(px + 0.5, py + s);
+      }
+      if (right) {
+        ctx.moveTo(px + s - 0.5, py);
+        ctx.lineTo(px + s - 0.5, py + s);
+      }
+      if (up) {
+        ctx.moveTo(px, py + 0.5);
+        ctx.lineTo(px + s, py + 0.5);
+      }
+      if (down) {
+        ctx.moveTo(px, py + s - 0.5);
+        ctx.lineTo(px + s, py + s - 0.5);
+      }
+    }
+  }
+  ctx.stroke();
+  ctx.restore();
+}
+
+// Цель уровня: в edit — кольцо, в run — заливка по значению сети (как лампочка).
+function drawGoals(
+  ctx: CanvasRenderingContext2D,
+  cam: Camera,
+  goals: { net: number; cells: [number, number][] }[],
+  cur: Uint8Array,
+  isRun: boolean,
+): void {
+  const s = cam.scale;
+  ctx.save();
+  for (const goal of goals) {
+    const [x, y] = goal.cells[0];
+    const px = x * s + cam.ox;
+    const py = y * s + cam.oy;
+    if (isRun) {
+      const on = (cur[goal.net] || 0) === 1;
+      ctx.fillStyle = on ? "rgba(128,255,0,0.65)" : "rgba(128,255,0,0.12)";
+      ctx.fillRect(px, py, s, s);
+    }
+    ctx.strokeStyle = "rgba(128,255,0,0.95)";
+    ctx.lineWidth = Math.max(1, Math.min(3, s / 3));
+    ctx.strokeRect(px + 0.5, py + 0.5, s - 1, s - 1);
+  }
+  ctx.restore();
+}
+
 
 function drawFloating(
   ctx: CanvasRenderingContext2D,
@@ -248,6 +327,8 @@ function stampColor(idx: number): string {
 
 function drawStampGhost(ctx: CanvasRenderingContext2D, cam: Camera, s: State) {
   const stamp = s.stamp!;
+  const forbidden = stampForbidden(s, stamp);
+  ctx.fillStyle = forbidden ? "rgba(255,60,60,0.9)" : stampColor(firstStampPixel(stamp.pixels));
   for (let dy = 0; dy < stamp.h; dy++) {
     for (let dx = 0; dx < stamp.w; dx++) {
       const px = stamp.pixels[dy][dx];
@@ -258,6 +339,27 @@ function drawStampGhost(ctx: CanvasRenderingContext2D, cam: Camera, s: State) {
       ctx.fillRect(gx * cam.scale + cam.ox, gy * cam.scale + cam.oy, cam.scale, cam.scale);
     }
   }
+}
+
+// Штамп целиком запрещён в уровне, если его типа нет в allowedStamps, любая
+// клетка попадает на закреплённую или содержит неразрешённый цвет.
+function stampForbidden(s: State, stamp: State["stamp"]): boolean {
+  const level = s.level;
+  if (!level?.active || !stamp) return false;
+  if (!level.allowedStamps.includes(stamp.type)) return true;
+  const allowed = new Set(level.allowedColors);
+  for (let dy = 0; dy < stamp.h; dy++) {
+    for (let dx = 0; dx < stamp.w; dx++) {
+      const px = stamp.pixels[dy][dx];
+      if (px === EMPTY_STAMP) continue;
+      const gx = s.ghostX + dx;
+      const gy = s.ghostY + dy;
+      if (gx < 0 || gy < 0 || gx >= s.grid.width || gy >= s.grid.height) continue;
+      if (level.locked[gy * s.grid.width + gx]) return true;
+      if (px > 0 && !allowed.has(px)) return true;
+    }
+  }
+  return false;
 }
 
 const BRUSH_GHOST_ALPHA = 0.5;
@@ -271,15 +373,28 @@ function drawBrushGhost(ctx: CanvasRenderingContext2D, cam: Camera, s: State) {
   const idx = s.ghostErase ? EMPTY_STAMP : s.brushColor;
   const sx = gx * cam.scale + cam.ox;
   const sy = gy * cam.scale + cam.oy;
-  if (s.grid.data[gy * s.grid.width + gx] !== idx) {
+  const forbidden = brushForbidden(s, gx, gy, idx);
+  if (forbidden) {
+    ctx.globalAlpha = 0.55;
+    ctx.fillStyle = "rgba(255,60,60,0.9)";
+    ctx.fillRect(sx, sy, cam.scale, cam.scale);
+    ctx.globalAlpha = 1.0;
+  } else if (s.grid.data[gy * s.grid.width + gx] !== idx) {
     ctx.globalAlpha = BRUSH_GHOST_ALPHA;
     ctx.fillStyle = stampColor(idx);
     ctx.fillRect(sx, sy, cam.scale, cam.scale);
     ctx.globalAlpha = 1.0;
   }
-  ctx.strokeStyle = "rgba(255,255,255,0.35)";
+  ctx.strokeStyle = forbidden ? "rgba(255,120,120,0.9)" : "rgba(255,255,255,0.35)";
   ctx.lineWidth = 1;
   ctx.strokeRect(sx + 0.5, sy + 0.5, cam.scale - 1, cam.scale - 1);
+}
+
+function brushForbidden(s: State, x: number, y: number, idx: number): boolean {
+  const level = s.level;
+  if (!level?.active) return false;
+  if (level.locked[y * s.grid.width + x]) return true;
+  return idx !== EMPTY_STAMP && !level.allowedColors.includes(idx);
 }
 
 function collectInspectHits(s: State): InspectHit[] {

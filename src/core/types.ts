@@ -70,6 +70,13 @@ export interface Bulb {
   inPins?: PinLoc[];
 }
 
+// Цель уровня: ровно одна клетка тела и ровно одна входная сеть. Выходов нет.
+export interface Goal {
+  net: number;
+  cells: [number, number][];
+  inPins?: PinLoc[];
+}
+
 export interface Switch {
   net: number;
   cells: [number, number][];
@@ -96,6 +103,7 @@ export interface IR {
   switches: Switch[];
   memories: Memory[];
   bulbs: Bulb[];
+  goals: Goal[];
 }
 
 export interface ParseResult {

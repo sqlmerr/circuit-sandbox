@@ -17,6 +17,12 @@ export class UndoStack {
     }
   }
 
+  /** Полный сброс истории (вход/выход из уровня). */
+  reset(): void {
+    this.stack = [];
+    this.index = -1;
+  }
+
   canUndo(): boolean {
     return this.index - 1 >= 0;
   }

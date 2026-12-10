@@ -13,6 +13,7 @@ function emptyIR(): IR {
     switches: [],
     memories: [],
     bulbs: [],
+    goals: [],
   };
 }
 

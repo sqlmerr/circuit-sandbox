@@ -11,7 +11,7 @@ export type InspectKind =
   | "pin-out"
   | "component";
 
-export type ComponentKind = "gate" | "clock" | "high" | "switch" | "mem" | "bulb";
+export type ComponentKind = "gate" | "clock" | "high" | "switch" | "mem" | "bulb" | "goal";
 
 export interface StructureInfo {
   /** Короткое имя для UI. */
@@ -111,6 +111,13 @@ export const STRUCTURE_INFO: Record<string, StructureInfo> = {
   bulb: {
     label: "BULB",
     description: "Лампочка: индикатор. Загорается, когда на входной сети значение 1. Выходов нет.",
+    inputs: 1,
+    outputs: 0,
+  },
+  goal: {
+    label: "ЦЕЛЬ",
+    description:
+      "Цель уровня: одна клетка с одной входной сетью. Уровень засчитывается, когда на цели держится 1. В песочнице — просто индикатор.",
     inputs: 1,
     outputs: 0,
   },
@@ -256,6 +263,11 @@ export function buildInspectIndex(ir: IR): InspectIndex {
     const b = ir.bulbs[i];
     const pins = collectComponentPins(b.inPins, undefined);
     push({ kind: "bulb", type: "bulb", index: i, cells: b.cells, pins, nets: uniqNets(pins) });
+  }
+  for (let i = 0; i < ir.goals.length; i++) {
+    const g = ir.goals[i];
+    const pins = collectComponentPins(g.inPins, undefined);
+    push({ kind: "goal", type: "goal", index: i, cells: g.cells, pins, nets: uniqNets(pins) });
   }
 
   return { cellToComponent, components };

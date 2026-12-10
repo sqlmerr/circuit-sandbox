@@ -1,4 +1,4 @@
-import { initState, apply, MAX_CELL_SCALE, type State, type Action, type FloatingSelection } from "./state";
+import { initState, apply, MAX_CELL_SCALE, type State, type Action, type FloatingSelection, type StampType, type LevelView } from "./state";
 import { render } from "./render";
 import { screenToGrid, type Viewport } from "./camera";
 import { buildPanels, type PanelBind } from "./panel";
@@ -16,7 +16,7 @@ import {
 } from "./selection";
 import { parse } from "../core/parse";
 import { createSim, step as simStep } from "../core/sim";
-import { createGrid2D } from "../core/types";
+import { createGrid2D, copyGrid2D } from "../core/types";
 import type { SimState, Grid2D } from "../core/types";
 import { buildInspectIndex, describeCell, formatHitSummary } from "../core/inspect";
 import type { InspectHit } from "../core/inspect";
@@ -35,8 +35,20 @@ import {
   clampScale,
   UI_SCALE_STEP,
 } from "./prefs";
+import { CHAPTERS, chapterOf, findLevel, nextLevel } from "../levels";
+import type { BuiltLevel, LevelDef } from "../levels/types";
+import { countEditableCells, goalIsHigh, validateLevelEdit, verifyLevel } from "../levels/verify";
+import { loadLevelProgress, markLevelCompleted } from "../levels/progress";
 
 type SimCtx = { sim: SimState; dirty: boolean };
+
+interface LevelRuntime {
+  def: LevelDef;
+  built: BuiltLevel;
+  won: boolean;
+  /** Сколько тиков подряд цель была 1 (для уровней «только анализ»). */
+  streak: number;
+}
 
 const canvas = document.getElementById("viewport") as HTMLCanvasElement;
 const ctx = canvas.getContext("2d")!;
@@ -45,6 +57,9 @@ const inspectTooltip = document.getElementById("inspect-tooltip") as HTMLElement
 let state: State = initState();
 const undo = new UndoStack();
 const simCtx: SimCtx = { sim: createSim(emptyIr()), dirty: false };
+let activeLevel: LevelRuntime | null = null;
+let sandboxSnapshot: Grid2D | null = null;
+let levelProgress = loadLevelProgress();
 
 const persisted = loadFromLocal();
 if (persisted) {
@@ -71,6 +86,7 @@ function emptyIr() {
     switches: [],
     memories: [],
     bulbs: [],
+    goals: [],
   };
 }
 
@@ -95,6 +111,12 @@ function syncPanels(): void {
     ...state.warnings.map((w) => ({ severity: "warning" as const, message: w.message, cells: w.cells })),
   ]);
   if (state.stamp) panels.selectStamp(state.stamp.type);
+  if (activeLevel) {
+    panels.setLevelRestrictions(activeLevel.def.allowedColors, activeLevel.def.allowedStamps as StampType[]);
+  } else {
+    panels.setLevelRestrictions(null, null);
+  }
+  updateLevelHud();
   simPlay.textContent = state.sim.running ? "⏸" : "▶";
   syncInspectPanel();
 }
@@ -138,18 +160,38 @@ function scheduleParse(): void {
 }
 function doParse(): void {
   parseTimer = null;
-  const { ir, errors, warnings, netMap, netMapV } = parse(state.grid);
+  // В уровне формы строгие: гейты — каноничной фигурой, источники/память/
+  // лампочка — фиксированного размера. В песочнице остаётся legacy-режим.
+  const { ir, errors, warnings, netMap, netMapV } = parse(
+    state.grid,
+    activeLevel ? { strictShapes: true } : undefined,
+  );
   const inspectIndex = buildInspectIndex(ir);
   state = apply(state, { kind: "parse", ir, errors, warnings, netMap, netMapV, inspectIndex });
   simCtx.dirty = true;
   syncPanels();
   syncInspectPanel();
+  if (!activeLevel) return;
+  activeLevel.streak = 0;
+  // Уровни «собери/переставь провода» проверяются каноническим прогоном на
+  // свежей симуляции. Уровень «только анализ» так засчитать нельзя: его
+  // сценарий задаёт правильные переключатели, победа — по реальным кликам.
+  if (
+    !activeLevel.won &&
+    activeLevel.def.kind !== "analyze" &&
+    errors.length === 0 &&
+    warnings.length === 0
+  ) {
+    const result = verifyLevel(activeLevel.def, activeLevel.built, state.grid);
+    if (result.ok) winLevel();
+  }
 }
 
 // ---- sim ----
 function rebuildSim(): void {
   simCtx.sim = createSim(state.ir ?? emptyIr());
   simCtx.dirty = false;
+  if (activeLevel) activeLevel.streak = 0;
   state = apply(state, { kind: "simTick", cur: simCtx.sim.cur, t: simCtx.sim.t, switches: simCtx.sim.switches });
 }
 
@@ -157,6 +199,15 @@ function stepOnce(): void {
   if (simCtx.dirty || !state.ir) rebuildSim();
   simStep(simCtx.sim);
   state = apply(state, { kind: "simTick", cur: simCtx.sim.cur, t: simCtx.sim.t, switches: simCtx.sim.switches });
+  if (
+    activeLevel &&
+    !activeLevel.won &&
+    activeLevel.def.kind === "analyze" &&
+    state.mode === "run"
+  ) {
+    checkAnalyzeVictory();
+  }
+  if (activeLevel) updateLevelHud();
   render(viewport(), state, canvas, ctx);
 }
 
@@ -170,6 +221,7 @@ function togglePlay(): void {
 function resetSim(): void {
   simCtx.sim = createSim(state.ir ?? emptyIr());
   simCtx.dirty = false;
+  if (activeLevel) activeLevel.streak = 0;
   state = apply(state, { kind: "simReset" });
   syncPanels();
   render(viewport(), state, canvas, ctx);
@@ -179,6 +231,10 @@ function resetSim(): void {
 // Полностью замещает полотно: сбрасывает симуляцию, пересобирает IR сразу
 // (без debounce), вписывает камеру; вставка обратима через Ctrl+Z.
 function loadGrid(grid: Grid2D): void {
+  if (activeLevel) {
+    toast("Сначала выйдите из уровня", true);
+    return;
+  }
   undo.commit(grid);
   state = apply(state, { kind: "mode", mode: "edit" });
   state = apply(state, { kind: "grid", grid });
@@ -194,16 +250,191 @@ function loadGrid(grid: Grid2D): void {
 
 // ---- load a built-in demo into the editor ----
 function loadDemo(build: () => Grid2D): void {
+  if (activeLevel) {
+    toast("Сначала выйдите из уровня", true);
+    return;
+  }
   loadGrid(build());
+}
+
+// ---- levels: вход/выход/сброс/победа ----
+function levelView(rt: LevelRuntime): LevelView {
+  return {
+    locked: rt.built.locked,
+    allowedColors: rt.def.allowedColors,
+    allowedStamps: rt.def.allowedStamps as StampType[],
+    active: true,
+    won: rt.won,
+  };
+}
+
+function chapterTitleOf(def: LevelDef): string {
+  return chapterOf(def.id)?.title ?? "Уровень";
+}
+
+function activeLevelId(): string | null {
+  return activeLevel ? activeLevel.def.id : null;
+}
+
+function normalizeLevelTools(def: LevelDef): void {
+  const colors = def.allowedColors;
+  const stamps = def.allowedStamps as StampType[];
+  // «Только анализ»: менять нечего — сразу инспектор, чтобы клики не рисовали.
+  if (colors.length === 0 && stamps.length === 0) {
+    if (state.tool !== "inspect") dispatch({ kind: "tool", tool: "inspect" });
+    return;
+  }
+  if (colors.length > 0 && !colors.includes(state.brushColor)) {
+    dispatch({ kind: "brushColor", color: colors[0] });
+  }
+  if (state.tool === "stamp") {
+    if (stamps.length === 0) {
+      dispatch({ kind: "tool", tool: "brush" });
+    } else if (!state.stamp || !stamps.includes(state.stamp.type)) {
+      dispatch({ kind: "stampType", stampType: stamps[0] });
+    }
+  }
+}
+
+function enterLevel(id: string, fromSandbox = true): void {
+  const def = findLevel(id);
+  if (!def) {
+    toast("Уровень не найден", true);
+    return;
+  }
+  if (fromSandbox && !activeLevel) {
+    sandboxSnapshot = copyGrid2D(state.grid);
+  }
+  const built = def.build();
+  activeLevel = { def, built, won: false, streak: 0 };
+
+  clearSelectionState();
+  state = apply(state, { kind: "mode", mode: "edit" });
+  state = apply(state, { kind: "level", level: levelView(activeLevel) });
+  state = apply(state, { kind: "grid", grid: copyGrid2D(built.grid) });
+  state = apply(state, { kind: "inspectPin", pos: null });
+  state = apply(state, { kind: "inspectHover", pos: null });
+
+  undo.reset();
+  undo.commit(state.grid);
+
+  panels.showVictory(null);
+  panels.renderLevels(CHAPTERS, levelProgress, def.id);
+  normalizeLevelTools(def);
+  syncPanels();
+  fitView();
+  doParse();
+  resetSim();
+  render(viewport(), state, canvas, ctx);
+  toast(`Уровень: ${def.title}`);
+}
+
+function resetLevel(): void {
+  if (!activeLevel) return;
+  enterLevel(activeLevel.def.id, false);
+}
+
+function exitLevel(): void {
+  if (!activeLevel) return;
+  activeLevel = null;
+  state = apply(state, { kind: "level", level: null });
+  panels.showVictory(null);
+  panels.setLevelRestrictions(null, null);
+
+  const restore = sandboxSnapshot;
+  sandboxSnapshot = null;
+  if (restore) {
+    undo.reset();
+    state = apply(state, { kind: "mode", mode: "edit" });
+    state = apply(state, { kind: "grid", grid: copyGrid2D(restore) });
+    clearSelectionState();
+    state = apply(state, { kind: "inspectPin", pos: null });
+    state = apply(state, { kind: "inspectHover", pos: null });
+    undo.commit(state.grid);
+    fitView();
+    doParse();
+    resetSim();
+  }
+  panels.renderLevels(CHAPTERS, levelProgress, null);
+  syncPanels();
+  render(viewport(), state, canvas, ctx);
+}
+
+function winLevel(): void {
+  if (!activeLevel || activeLevel.won) return;
+  activeLevel.won = true;
+  activeLevel.streak = 0;
+  state = apply(state, { kind: "level", level: levelView(activeLevel) });
+  levelProgress = markLevelCompleted(activeLevel.def.id);
+  panels.renderLevels(CHAPTERS, levelProgress, activeLevel.def.id);
+  panels.showVictory({
+    title: activeLevel.def.title,
+    hasNext: nextLevel(activeLevel.def.id) !== undefined,
+  });
+  syncPanels();
+  render(viewport(), state, canvas, ctx);
+}
+
+function goNextLevel(): void {
+  if (!activeLevel) return;
+  const next = nextLevel(activeLevel.def.id);
+  if (next) enterLevel(next.id, false);
+  else exitLevel();
+}
+
+// Уровень «только анализ»: победа по реальным кликам в run-режиме. Цель должна
+// держаться activationTicks тиков подряд; это исключает случайный одиночный тик.
+function checkAnalyzeVictory(): void {
+  if (!activeLevel) return;
+  const need = Math.max(1, activeLevel.def.activationTicks ?? activeLevel.def.check.hold ?? 1);
+  if (goalIsHigh(simCtx.sim.ir, simCtx.sim)) {
+    activeLevel.streak++;
+    if (activeLevel.streak >= need) winLevel();
+  } else {
+    activeLevel.streak = 0;
+  }
+}
+
+function updateLevelHud(): void {
+  if (!panels) return;
+  if (!activeLevel) {
+    panels.setLevelHud(null);
+    return;
+  }
+  const def = activeLevel.def;
+  const used = countEditableCells(state.grid, activeLevel.built.locked);
+  const goalHigh = goalIsHigh(simCtx.sim.ir, simCtx.sim);
+  panels.setLevelHud({
+    chapterTitle: chapterTitleOf(def),
+    title: def.title,
+    hint: def.hint,
+    kind: def.kind,
+    used,
+    budget: def.budget,
+    goalHigh: state.mode === "run" ? goalHigh : false,
+    mode: state.mode,
+    won: activeLevel.won,
+    hasNext: nextLevel(def.id) !== undefined,
+  });
 }
 
 // ---- editing commit wrapper ----
 function commitEdit(newGrid: Grid2D | null): void {
   if (!newGrid) return;
+  // Правка уровня проверяется до применения: закреплённые клетки, бюджет и
+  // разрешённая палитра. Жёсткий разбор форм идёт отдельно (debounce) и
+  // показывается в панели ошибок, чтобы можно было рисовать недорисованное.
+  if (activeLevel) {
+    const guard = validateLevelEdit(activeLevel.def, activeLevel.built, newGrid);
+    if (!guard.ok) {
+      toast(guard.reason ?? "Нельзя так менять схему уровня", true);
+      return;
+    }
+  }
   undo.commit(newGrid);
   state = apply(state, { kind: "grid", grid: newGrid });
+  if (!activeLevel) saveToLocal(state.grid);
   scheduleParse();
-  saveToLocal(state.grid);
   syncPanels();
 }
 
@@ -365,11 +596,15 @@ function runHitAt(gx: number, gy: number): RunHit | null {
 function toggleRunInput(gx: number, gy: number): void {
   const hit = runHitAt(gx, gy);
   if (!hit) return;
+  // В уровнях кликабельны только SWITCH: HIGH — константа, её переключение
+  // обошло бы проверку уровня.
+  if (activeLevel && hit.kind === "high") return;
   // если после последнего парсинга сим ещё не пересобран — соберём, иначе
   // клик попадёт в устаревший IR/массивы рантайм-состояния
   if (simCtx.dirty) rebuildSim();
   if (hit.kind === "switch") {
     simCtx.sim.switches[hit.index] ^= 1;
+    if (activeLevel) activeLevel.streak = 0;
     state = apply(state, { kind: "simSwitches", switches: simCtx.sim.switches.slice() });
   } else {
     // HIGH — runtime-тумблер: меняем значение константы на время сессии,
@@ -378,6 +613,7 @@ function toggleRunInput(gx: number, gy: number): void {
     c.value = c.value ? 0 : 1;
   }
   render(viewport(), state, canvas, ctx);
+  if (activeLevel) updateLevelHud();
 }
 
 canvas.addEventListener("mousemove", (e) => {
@@ -472,8 +708,13 @@ canvas.addEventListener("mousedown", (e) => {
   if (!inEdit()) {
     // run-режим: клик по SWITCH/HIGH переключает его значение (в т.ч. на паузе),
     // но инструмент «Инспектор» перехватывает клик для показа информации.
+    // Исключение — переключатель в уровне: в «анализе» цель достигается именно
+    // щелчками, поэтому клик по SWITCH важнее инспекции.
     if (e.button === 0) {
-      if (state.tool === "inspect") {
+      const inputHit = activeLevel ? runHitAt(gx, gy) : null;
+      if (inputHit?.kind === "switch") {
+        toggleRunInput(gx, gy);
+      } else if (state.tool === "inspect") {
         const pos = inGrid(gx, gy) ? { x: gx, y: gy } : null;
         const same = state.inspect.pinned?.x === pos?.x && state.inspect.pinned?.y === pos?.y;
         state = apply(state, { kind: "inspectPin", pos: same ? null : pos });
@@ -489,7 +730,14 @@ canvas.addEventListener("mousedown", (e) => {
 
   if (state.tool === "pipette") {
     const a = tools.pipette(state, gx, gy);
-    if (a) dispatch(a);
+    if (a) {
+      // В уровне пипетка не должна «вытаскивать» цвет, которым нельзя рисовать.
+      if (activeLevel && a.kind === "brushColor" && !activeLevel.def.allowedColors.includes(a.color)) {
+        toast("Этот цвет недоступен в уровне", true);
+      } else {
+        dispatch(a);
+      }
+    }
     return;
   }
 
@@ -621,8 +869,9 @@ window.addEventListener("keydown", (e) => {
     if (g) {
       state = apply(state, { kind: "floating", floating: null });
       state = apply(state, { kind: "grid", grid: g });
+      if (activeLevel) activeLevel.streak = 0;
+      else saveToLocal(state.grid);
       scheduleParse();
-      saveToLocal(state.grid);
       syncPanels();
     }
     return;
@@ -855,6 +1104,10 @@ const impOpen = el<HTMLButtonElement>("imp-open");
 const impFile = el<HTMLInputElement>("imp-file");
 
 function openImportDialog(): void {
+  if (activeLevel) {
+    toast("Сначала выйдите из уровня", true);
+    return;
+  }
   impFile.value = ""; // сброс, чтобы выбрать тот же файл повторно
   impFile.click();
 }
@@ -892,6 +1145,11 @@ function disarmClear(): void {
   }
 }
 clearBtn.addEventListener("click", () => {
+  if (activeLevel) {
+    disarmClear();
+    toast("В уровне нельзя очистить всё полотно", true);
+    return;
+  }
   if (!clearArmed) {
     clearArmed = true;
     clearBtn.classList.add("armed");
@@ -936,6 +1194,10 @@ function updateResizeWarn(): void {
 }
 
 function openResize(): void {
+  if (activeLevel) {
+    toast("Размер холста нельзя менять в уровне", true);
+    return;
+  }
   resizeW.value = String(state.grid.width);
   resizeH.value = String(state.grid.height);
   resizeKeep.checked = true;
@@ -972,6 +1234,11 @@ function resizeGridWithAnchor(old: Grid2D, newW: number, newH: number): Grid2D {
 }
 
 function applyResize(): void {
+  if (activeLevel) {
+    closeResize();
+    toast("Размер холста нельзя менять в уровне", true);
+    return;
+  }
   const w = Math.round(Number(resizeW.value));
   const h = Math.round(Number(resizeH.value));
   if (!Number.isInteger(w) || !Number.isInteger(h) || w < MIN_SIZE || w > MAX_SIZE || h < MIN_SIZE || h > MAX_SIZE) {
@@ -1017,6 +1284,15 @@ for (const b of document.querySelectorAll<HTMLButtonElement>("[data-preset]")) {
 }
 panels = buildPanels((a) => dispatch(a));
 panels.onLoadDemo = (build) => loadDemo(build);
+panels.onLevelSelect = (id) => enterLevel(id);
+panels.onLevelReset = () => resetLevel();
+panels.onLevelExit = () => exitLevel();
+panels.onLevelNext = () => goNextLevel();
+// «Остаться»: закрыть баннер победы, но остаться в пройденном уровне —
+// можно дальше щёлкать переключатели и менять схему (победа уже засчитана,
+// HUD покажет «Цель: достигнута» и кнопку «Дальше»).
+panels.onLevelStay = () => panels.showVictory(null);
+panels.renderLevels(CHAPTERS, levelProgress, activeLevelId());
 panels.onErrorClick = (cells) => {
   if (cells.length === 0) return;
   const [x, y] = cells[0];

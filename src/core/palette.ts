@@ -13,11 +13,12 @@ export type Role =
   | "switch"
   | "mem"
   | "bulb"
+  | "goal"
   | "pin-out";
 
 export const WIRE_INDEX = 2;
 export const FIRST_DRAWABLE = WIRE_INDEX;
-export const LAST_DRAWABLE = 12;
+export const LAST_DRAWABLE = 13;
 
 export interface PaletteEntry {
   idx: number;
@@ -41,6 +42,9 @@ const ENTRIES: PaletteEntry[] = [
   { idx: 10, hex: "#FF69B4", role: "pin-out", value: "маркер выхода (повёрнутые схемы)", rgb: [0xff, 0x69, 0xb4] },
   { idx: 11, hex: "#00AA55", role: "switch", value: "переключатель (0/1, клик в run)", rgb: [0x00, 0xaa, 0x55] },
   { idx: 12, hex: "#AA00AA", role: "mem", value: "ячейка памяти (T-триггер)", rgb: [0xaa, 0x00, 0xaa] },
+  // Цель уровня: одна клетка с одной входной сетью. В песочнице играет роль
+  // обычного индикатора, но в уровнях именно она завершает уровень.
+  { idx: 13, hex: "#80FF00", role: "goal", value: "цель уровня", rgb: [0x80, 0xff, 0x00] },
 ];
 
 const UNKNOWN_ENTRY: PaletteEntry = ENTRIES[1];

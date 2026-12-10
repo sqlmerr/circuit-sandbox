@@ -12,9 +12,10 @@ export const UI_SCALE_MAX = 1.6;
 export const UI_SCALE_STEP = 0.1;
 
 export function defaultPrefs(): UiPrefs {
-  // «Демо» по умолчанию свёрнута: список схем длинный и при первом входе
-  // занимал бы весь левый док. Пользователь может раскрыть — выбор запомнится.
-  return { collapsed: { demos: true }, uiScale: 1, uiHidden: false, tool: "brush" };
+  // «Демо» и «Уровни» по умолчанию свёрнуты: списки длинные и при первом
+  // входе занимали бы весь левый док. Пользователь может раскрыть — выбор
+  // запомнится.
+  return { collapsed: { demos: true, levels: true }, uiScale: 1, uiHidden: false, tool: "brush" };
 }
 
 export function loadPrefs(): UiPrefs {
@@ -23,8 +24,8 @@ export function loadPrefs(): UiPrefs {
     if (!raw) return defaultPrefs();
     const p = JSON.parse(raw) as Partial<UiPrefs>;
     return {
-      // старые prefs без ключа demos тоже получают свёрнутую панель
-      collapsed: { demos: true, ...(p.collapsed ?? {}) },
+      // старые prefs без ключей demos/levels тоже получают свёрнутые панели
+      collapsed: { demos: true, levels: true, ...(p.collapsed ?? {}) },
       uiScale: clampScale(p.uiScale ?? 1),
       uiHidden: p.uiHidden ?? false,
       tool:

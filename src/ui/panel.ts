@@ -10,6 +10,25 @@ import pipetteIcon from "../assets/pipette.svg?raw";
 import selectionIcon from "../assets/selection.svg?raw";
 import inspectIcon from "../assets/inspect.svg?raw";
 import type { InspectHit } from "../core/inspect";
+import type { ChapterDef } from "../levels/types";
+
+export interface LevelHudInfo {
+  chapterTitle: string;
+  title: string;
+  hint: string;
+  kind: "build" | "rewire" | "analyze";
+  used: number;
+  budget: number;
+  goalHigh: boolean;
+  mode: "edit" | "run";
+  won: boolean;
+  hasNext: boolean;
+}
+
+export interface VictoryInfo {
+  title: string;
+  hasNext: boolean;
+}
 
 export interface PanelBind {
   selectTool: (t: ToolName) => void;
@@ -21,6 +40,15 @@ export interface PanelBind {
   setInspect: (hit: InspectHit | null, pinned: boolean) => void;
   onErrorClick: (cells: [number, number][]) => void;
   onLoadDemo: (build: () => Grid2D) => void;
+  renderLevels: (chapters: ChapterDef[], completed: Set<string>, activeId: string | null) => void;
+  setLevelRestrictions: (colors: number[] | null, stamps: StampType[] | null) => void;
+  setLevelHud: (hud: LevelHudInfo | null) => void;
+  showVictory: (info: VictoryInfo | null) => void;
+  onLevelSelect: (id: string) => void;
+  onLevelReset: () => void;
+  onLevelExit: () => void;
+  onLevelNext: () => void;
+  onLevelStay: () => void;
 }
 
 export type PanelDispatch = (a: Action) => void;
@@ -72,6 +100,7 @@ export function buildPanels(dispatch: PanelDispatch): PanelBind {
   for (const def of STAMP_DEFS) {
     const b = document.createElement("button");
     b.className = "stamp-btn";
+    b.dataset.stamp = def.type;
     b.textContent = def.label;
     b.addEventListener("click", () => dispatch({ kind: "stampType", stampType: def.type }));
     stampPal.appendChild(b);
@@ -90,6 +119,27 @@ export function buildPanels(dispatch: PanelDispatch): PanelBind {
 
   const errorList = el("error-list");
   const errorsPanel = el("panel-errors");
+
+  const levelsProgress = el("levels-progress");
+  const levelList = el("level-list");
+  const levelPanel = el("panel-level-hud");
+  const levelChapterEl = el("level-chapter");
+  const levelTitleEl = el("level-title");
+  const levelKindEl = el("level-kind");
+  const levelBudgetEl = el("level-budget");
+  const levelGoalEl = el("level-goal");
+  const levelHintEl = el("level-hint");
+  const levelNextBtn = el<HTMLButtonElement>("level-next");
+  const levelResetBtn = el<HTMLButtonElement>("level-reset");
+  const levelExitBtn = el<HTMLButtonElement>("level-exit");
+  const banner = el("level-banner");
+  const bannerSub = el("level-banner-sub");
+  const bannerNext = el<HTMLButtonElement>("level-banner-next");
+  const bannerStay = el<HTMLButtonElement>("level-banner-stay");
+  const bannerExit = el<HTMLButtonElement>("level-banner-exit");
+  // Главы уровней по умолчанию закрыты; раскрытые запоминаются в этой
+  // сессии, чтобы перерисовка списка (победа, вход в уровень) их не закрывала.
+  const openChapters = new Set<string>();
 
   // сворачивание панелей (состояние — в localStorage)
   for (const panel of document.querySelectorAll<HTMLElement>(".panel[data-panel]")) {
@@ -154,7 +204,124 @@ export function buildPanels(dispatch: PanelDispatch): PanelBind {
     },
     onErrorClick: () => {},
     onLoadDemo: () => {},
+    onLevelSelect: () => {},
+    onLevelReset: () => {},
+    onLevelExit: () => {},
+    onLevelNext: () => {},
+    onLevelStay: () => {},
+    renderLevels(chapters, completed, activeId) {
+      levelList.innerHTML = "";
+      let total = 0;
+      let done = 0;
+      chapters.forEach((chapter, chapterIndex) => {
+        const details = document.createElement("details");
+        details.className = "level-chapter";
+        details.open = openChapters.has(chapter.id);
+        details.addEventListener("toggle", () => {
+          if (details.open) openChapters.add(chapter.id);
+          else openChapters.delete(chapter.id);
+        });
+
+        const summary = document.createElement("summary");
+        const title = document.createElement("span");
+        title.className = "level-chapter-title";
+        title.textContent = chapter.title;
+        const count = document.createElement("span");
+        count.className = "level-chapter-count";
+        summary.append(title, count);
+        details.appendChild(summary);
+
+        const items = document.createElement("div");
+        items.className = "level-items";
+        let chapterDone = 0;
+        chapter.levels.forEach((level, index) => {
+          total++;
+          const isDone = completed.has(level.id);
+          if (isDone) {
+            done++;
+            chapterDone++;
+          }
+          const b = document.createElement("button");
+          b.className = "level-item";
+          if (isDone) b.classList.add("done");
+          if (level.id === activeId) b.classList.add("active");
+          b.title = level.hint;
+          const check = document.createElement("span");
+          check.className = "level-check";
+          check.textContent = isDone ? "✓" : "";
+          const num = document.createElement("span");
+          num.className = "level-num";
+          num.textContent = `${chapterIndex + 1}.${index + 1}`;
+          const name = document.createElement("span");
+          name.className = "level-name";
+          name.textContent = level.title;
+          b.append(check, num, name);
+          b.addEventListener("click", () => bind.onLevelSelect(level.id));
+          items.appendChild(b);
+        });
+        count.textContent = `${chapterDone}/${chapter.levels.length}`;
+        details.appendChild(items);
+        levelList.appendChild(details);
+      });
+      levelsProgress.textContent = `Пройдено ${done} / ${total}`;
+    },
+    setLevelRestrictions(colors, stamps) {
+      for (const s of wirePal.querySelectorAll<HTMLButtonElement>("button.swatch")) {
+        const color = Number(s.dataset.color);
+        s.classList.toggle("hidden", colors !== null && !colors.includes(color));
+      }
+      for (const b of stampPal.querySelectorAll<HTMLButtonElement>("button.stamp-btn")) {
+        const type = b.dataset.stamp;
+        b.classList.toggle("hidden", stamps !== null && (!type || !stamps.includes(type as StampType)));
+      }
+    },
+    setLevelHud(hud) {
+      if (!hud) {
+        levelPanel.classList.add("hidden");
+        return;
+      }
+      levelPanel.classList.remove("hidden");
+      levelChapterEl.textContent = hud.chapterTitle;
+      levelTitleEl.textContent = hud.title;
+      levelKindEl.textContent =
+        hud.kind === "build" ? "Сборка" : hud.kind === "rewire" ? "Провода" : "Анализ";
+      if (hud.kind === "analyze") {
+        levelBudgetEl.textContent = "Схема закреплена";
+        levelBudgetEl.classList.remove("over");
+      } else {
+        levelBudgetEl.textContent = `${hud.used} / ${hud.budget}`;
+        levelBudgetEl.classList.toggle("over", hud.used > hud.budget);
+      }
+      if (hud.won) {
+        levelGoalEl.textContent = "Цель: достигнута";
+        levelGoalEl.classList.add("ok");
+      } else if (hud.mode === "run") {
+        levelGoalEl.textContent = `Цель: ${hud.goalHigh ? "1" : "0"}`;
+        levelGoalEl.classList.toggle("ok", hud.goalHigh);
+      } else {
+        levelGoalEl.textContent = "Цель: —";
+        levelGoalEl.classList.remove("ok");
+      }
+      levelHintEl.textContent = hud.hint;
+      levelNextBtn.classList.toggle("hidden", !(hud.won && hud.hasNext));
+    },
+    showVictory(info) {
+      if (!info) {
+        banner.classList.add("hidden");
+        return;
+      }
+      bannerSub.textContent = info.title;
+      bannerNext.classList.toggle("hidden", !info.hasNext);
+      banner.classList.remove("hidden");
+    },
   };
+
+  levelResetBtn.addEventListener("click", () => bind.onLevelReset());
+  levelExitBtn.addEventListener("click", () => bind.onLevelExit());
+  levelNextBtn.addEventListener("click", () => bind.onLevelNext());
+  bannerNext.addEventListener("click", () => bind.onLevelNext());
+  bannerStay.addEventListener("click", () => bind.onLevelStay());
+  bannerExit.addEventListener("click", () => bind.onLevelExit());
 
   return bind;
 }

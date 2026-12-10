@@ -13,6 +13,7 @@ const BULB = 9;
 const PIN_OUT = 10;
 const SWITCH = 11;
 const MEM = 12;
+const GOAL = 13;
 
 describe("parse: components", () => {
   it("recognizes an AND gate with two west inputs and one east output", () => {
@@ -48,15 +49,25 @@ describe("parse: components", () => {
 
   it("recognizes a NOT gate (1 input, 1 output)", () => {
     const g = makeGrid(20, 20);
-    rect(g, 5, 5, NOT, 3, 2);
-    wire(g, 4, 5);
-    wire(g, 8, 5);
+    gate(g, 5, 5, NOT); // каноничный крест: W-отросток (5,6), E-отросток (7,6)
+    wire(g, 4, 6);
+    wire(g, 8, 6);
     const { ir, errors } = parse(g);
     expect(errors).toHaveLength(0);
     expect(ir.gates).toHaveLength(1);
     expect(ir.gates[0].type).toBe("not");
     expect(ir.gates[0].ins).toEqual([0]);
     expect(ir.gates[0].out).toBe(1);
+  });
+
+  it("NOT-прямоугольник отвергается всегда, даже без strictShapes (только крест)", () => {
+    const g = makeGrid(20, 20);
+    rect(g, 5, 5, NOT, 3, 2);
+    wire(g, 4, 5);
+    wire(g, 8, 5);
+    const { ir, errors } = parse(g); // песочница, строгий режим выключен
+    expect(errors.some((e) => e.code === "ERR_BODY_NOT_RECT")).toBe(true);
+    expect(ir.gates).toHaveLength(0);
   });
 
   it("recognizes a clock (fixed 10/10 toggle)", () => {
@@ -161,7 +172,7 @@ describe("parse: errors", () => {
 
   it("reports ERR_UNKNOWN_PIXEL for an out-of-range index (indexes beyond the palette)", () => {
     const g = makeGrid(10, 10);
-    setPixelU(g, 1, 1, 13); // индекс вне палитры v3
+    setPixelU(g, 1, 1, 14); // индекс вне палитры v3
     setPixelU(g, 2, 2, 99);
     const { errors } = parse(g);
     const unk = errors.find((e) => e.code === "ERR_UNKNOWN_PIXEL");
@@ -267,16 +278,16 @@ describe("parse: pin-out marker (rotated structures)", () => {
 
   it("a NOT with a W-marker output and S input", () => {
     const g = makeGrid(20, 20);
-    rect(g, 5, 5, NOT, 3, 2);
-    rect(g, 4, 5, PIN_OUT, 1, 1); // маркер слева
-    wire(g, 3, 5);
-    wire(g, 6, 7); // вход снизу
+    gate(g, 5, 5, NOT); // крест: W (5,6), S (6,7)
+    rect(g, 4, 6, PIN_OUT, 1, 1); // маркер слева
+    wire(g, 3, 6);
+    wire(g, 6, 8); // вход снизу
     const { ir, errors } = parse(g);
     expect(errors).toHaveLength(0);
     expect(ir.gates).toHaveLength(1);
     expect(ir.gates[0].type).toBe("not");
-    expect(ir.gates[0].out).toBe(0); // сеть провода (3,5) = маркер
-    expect(ir.gates[0].ins).toEqual([1]); // вход (6,7)
+    expect(ir.gates[0].out).toBe(0); // сеть провода (3,6) = маркер
+    expect(ir.gates[0].ins).toEqual([1]); // вход (6,8)
   });
 
   it("a HIGH source with a marker output", () => {
@@ -369,14 +380,14 @@ describe("parse: pin-out marker (rotated structures)", () => {
 
   it("reports ERR_PORT when the marker net also touches the body directly", () => {
     const g = makeGrid(20, 20);
-    rect(g, 5, 5, NOT, 3, 2);
-    rect(g, 4, 5, PIN_OUT, 1, 1);
-    wire(g, 3, 5);
+    gate(g, 5, 5, NOT); // крест: W (5,6), S (6,7)
+    rect(g, 4, 6, PIN_OUT, 1, 1);
     wire(g, 3, 6);
     wire(g, 3, 7);
-    wire(g, 4, 7);
-    wire(g, 5, 7);
-    wire(g, 6, 7); // та же сеть касается юга тела
+    wire(g, 3, 8);
+    wire(g, 4, 8);
+    wire(g, 5, 8);
+    wire(g, 6, 8); // та же сеть касается юга тела (S-отросток)
     const { errors } = parse(g);
     expect(errors.some((e) => e.code === "ERR_PORT")).toBe(true);
   });
@@ -671,3 +682,84 @@ function setPixelU(g: ReturnType<typeof makeGrid>, x: number, y: number, v: numb
   const { width } = g;
   g.data[y * width + x] = v;
 }
+
+describe("parse: цель уровня", () => {
+  it("распознаёт цель 1×1 с одной входной сетью", () => {
+    const g = makeGrid(12, 12);
+    rect(g, 5, 5, GOAL, 1, 1);
+    wire(g, 4, 5);
+    const { ir, errors } = parse(g);
+    expect(errors).toEqual([]);
+    expect(ir.goals).toHaveLength(1);
+    expect(ir.goals[0].cells).toEqual([[5, 5]]);
+  });
+
+  it("ERR_PINS_MISMATCH, если к цели приходят две разные сети", () => {
+    const g = makeGrid(12, 12);
+    rect(g, 5, 5, GOAL, 1, 1);
+    wire(g, 4, 5); // запад
+    wire(g, 5, 4); // север — диагональны между собой, две сети
+    const { errors } = parse(g);
+    expect(errors.some((e) => e.code === "ERR_PINS_MISMATCH")).toBe(true);
+  });
+
+  it("ERR_BODY_SIZE для цели больше 1×1", () => {
+    const g = makeGrid(12, 12);
+    rect(g, 5, 5, GOAL, 2, 1);
+    wire(g, 4, 5);
+    const { errors } = parse(g);
+    expect(errors.some((e) => e.code === "ERR_BODY_SIZE")).toBe(true);
+  });
+});
+
+describe("parse: strictShapes (уровни)", () => {
+  it("каноничная фигура AND принимается", () => {
+    const g = makeGrid(20, 20);
+    gate(g, 5, 5, AND);
+    wire(g, 4, 5);
+    wire(g, 4, 7);
+    wire(g, 8, 6);
+    const { ir, errors } = parse(g, { strictShapes: true });
+    expect(errors).toEqual([]);
+    expect(ir.gates).toHaveLength(1);
+  });
+
+  it("legacy-прямоугольник AND в строгом режиме отвергается", () => {
+    const g = makeGrid(20, 20);
+    rect(g, 5, 5, AND, 4, 3);
+    wire(g, 4, 5);
+    wire(g, 4, 7);
+    wire(g, 9, 6);
+    const strict = parse(g, { strictShapes: true });
+    expect(
+      strict.errors.some((e) => e.code === "ERR_BODY_NOT_RECT" || e.code === "ERR_BODY_SIZE"),
+    ).toBe(true);
+    // В песочнице тот же прямоугольник по-прежнему валиден.
+    expect(parse(g).errors).toEqual([]);
+  });
+
+  it("HIGH в строгом режиме обязан быть сплошным 3×3", () => {
+    const g = makeGrid(20, 20);
+    rect(g, 5, 5, HIGH, 2, 2);
+    wire(g, 7, 5);
+    const { errors } = parse(g, { strictShapes: true });
+    expect(errors.some((e) => e.code === "ERR_BODY_SIZE")).toBe(true);
+  });
+
+  it("SWITCH в строгом режиме обязан быть сплошным 2×2", () => {
+    const g = makeGrid(20, 20);
+    rect(g, 5, 5, SWITCH, 3, 2);
+    wire(g, 8, 5);
+    const { errors } = parse(g, { strictShapes: true });
+    expect(errors.some((e) => e.code === "ERR_BODY_SIZE")).toBe(true);
+  });
+
+  it("сплошной прямоугольник NOT/гейта в строгом режиме отвергается", () => {
+    const g = makeGrid(20, 20);
+    rect(g, 5, 5, NOT, 2, 2);
+    wire(g, 4, 5);
+    wire(g, 7, 5);
+    const { errors } = parse(g, { strictShapes: true });
+    expect(errors.some((e) => e.code === "ERR_BODY_NOT_RECT" || e.code === "ERR_BODY_SIZE")).toBe(true);
+  });
+});

@@ -10,6 +10,14 @@
   <canvas id="viewport"></canvas>
 
   <div id="dock-left" class="dock">
+    <div id="panel-levels" class="panel" data-panel="levels">
+      <div class="panel-header"><span>Уровни</span><button class="collapse-btn" title="Свернуть">▾</button></div>
+      <div class="panel-body">
+        <div id="levels-progress">Пройдено 0 / 0</div>
+        <div id="level-list"></div>
+      </div>
+    </div>
+
     <div id="panel-toolbar" class="panel" data-panel="toolbar">
       <div class="panel-header"><span>Инструменты</span><button class="collapse-btn" title="Свернуть">▾</button></div>
       <div class="panel-body">
@@ -44,6 +52,24 @@
   </div>
 
   <div id="dock-right" class="dock">
+    <div id="panel-level-hud" class="panel hidden" data-panel="level-hud">
+      <div class="panel-header"><span id="level-chapter">Уровень</span><button class="collapse-btn" title="Свернуть">▾</button></div>
+      <div class="panel-body">
+        <div id="level-title" class="level-title"></div>
+        <div class="row level-meta">
+          <span id="level-kind" class="level-kind"></span>
+          <span id="level-budget" class="level-budget"></span>
+        </div>
+        <div id="level-goal" class="level-goal"></div>
+        <div id="level-hint" class="level-hint"></div>
+        <div class="row level-actions">
+          <button id="level-reset" class="btn" title="Вернуть стартовую схему уровня">Сброс</button>
+          <button id="level-exit" class="btn" title="Выйти в песочницу">Выйти</button>
+          <button id="level-next" class="btn active hidden" title="Следующий уровень">Дальше</button>
+        </div>
+      </div>
+    </div>
+
     <div id="panel-sim" class="panel" data-panel="sim">
       <div class="panel-header"><span>Симуляция</span><button class="collapse-btn" title="Свернуть">▾</button></div>
       <div class="panel-body">
@@ -120,6 +146,16 @@
 
   <div id="inspect-tooltip" class="hidden"></div>
   <button id="ui-show" title="Показать интерфейс (H)">☰</button>
+
+  <div id="level-banner" class="hidden" role="status" aria-live="polite">
+    <div class="level-banner-title">Уровень пройден!</div>
+    <div id="level-banner-sub" class="level-banner-sub"></div>
+    <div class="level-banner-actions">
+      <button id="level-banner-next" class="btn active">Дальше</button>
+      <button id="level-banner-stay" class="btn">Остаться</button>
+      <button id="level-banner-exit" class="btn">В песочницу</button>
+    </div>
+  </div>
 
   <div id="resize-overlay" class="hidden">
     <div id="resize-dialog" role="dialog" aria-modal="true" aria-labelledby="resize-title">

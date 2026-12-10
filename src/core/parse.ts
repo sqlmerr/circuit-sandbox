@@ -14,7 +14,18 @@ const COMPONENT_ROLES = new Set<Role>([
   "switch",
   "mem",
   "bulb",
+  "goal",
 ]);
+
+export interface ParseOptions {
+  /**
+   * Строгие формы (для уровней): гейты обязаны быть каноничной фигурой, а
+   * источники/память/лампочка/цель — прямоугольником фиксированного размера.
+   * В песочнице по умолчанию false: старые схемы и произвольные прямоугольники
+   * продолжают работать.
+   */
+  strictShapes?: boolean;
+}
 
 type Side = "N" | "S" | "E" | "W";
 
@@ -401,8 +412,9 @@ function detectMarkerClusters(grid: Grid2D): [number, number][][] {
   return clusters;
 }
 
-export function parse(grid: Grid2D): ParseResult {
+export function parse(grid: Grid2D, options: ParseOptions = {}): ParseResult {
   const { width, height, data } = grid;
+  const strictShapes = options.strictShapes === true;
   const errors: ParseError[] = [];
   const warnings: ParseError[] = [];
 
@@ -512,6 +524,7 @@ export function parse(grid: Grid2D): ParseResult {
     switches: [],
     memories: [],
     bulbs: [],
+    goals: [],
   };
 
   // Кто приводит сеть: сеть → индексы тел. Нужен гейтам с 1 входом (у них
@@ -669,9 +682,82 @@ export function parse(grid: Grid2D): ParseResult {
       continue;
     }
 
+    // Цель уровня — особый компонент: ровно одна клетка, ровно одна входная
+    // сеть с любой стороны, выходов и маркера выхода нет.
+    if (role === "goal") {
+      if (body.length !== 1) {
+        errors.push({
+          code: "ERR_BODY_SIZE",
+          message: "Цель уровня должна быть ровно 1×1 клеткой",
+          cells: body,
+        });
+        continue;
+      }
+      if (markersByBody.has(bodyIdx)) {
+        errors.push({
+          code: "ERR_PORT",
+          message: "У цели уровня не может быть маркера выхода",
+          cells: markersByBody.get(bodyIdx)!.cells,
+        });
+        continue;
+      }
+      const goalPins = collectPins(grid, body, netMap, netMapV);
+      const goalNets = new Set(goalPins.map((p) => p.net));
+      if (goalNets.size !== 1) {
+        errors.push({
+          code: "ERR_PINS_MISMATCH",
+          message: "Цель уровня: ожидается ровно одна входная сеть",
+          cells: body,
+        });
+        continue;
+      }
+      ir.goals.push({ net: goalPins[0].net, cells: body, inPins: toLocs(goalPins) });
+      continue;
+    }
+
+    // NOT — исключение из legacy-правила: прямоугольником быть не может
+    // никогда (ни в песочнице, ни в уровнях), только каноничный крест 3×3.
+    // Иначе симметричный крест теряет смысл как единственная узнаваемая форма.
+    if (role === "not" && !(!solid && knownShape)) {
+      errors.push({
+        code: "ERR_BODY_NOT_RECT",
+        message: "NOT всегда должен быть каноничной фигурой (крест 3×3), а не прямоугольником",
+        cells: body,
+      });
+      continue;
+    }
+
+    // Строгий режим уровней: только каноничные фигуры гейтов и фиксированные
+    // размеры источников/памяти/лампочки. В песочнице (strictShapes=false)
+    // остаётся legacy-поведение с произвольными прямоугольниками (кроме NOT).
+    if (strictShapes) {
+      const twoInGate = role === "and" || role === "or" || role === "xor";
+      const oneInGate = role === "not";
+      const sourceRole = role === "clock" || role === "high";
+      const smallRole = role === "switch" || role === "mem" || role === "bulb";
+      const shapeOk = twoInGate || oneInGate ? !solid && knownShape : true;
+      const sizeOk = sourceRole
+        ? solid && w === 3 && h === 3
+        : smallRole
+          ? solid && w === 2 && h === 2
+          : shapeOk;
+      if (!sizeOk) {
+        errors.push({
+          code: solid ? "ERR_BODY_SIZE" : "ERR_BODY_NOT_RECT",
+          message: sourceRole
+            ? `В уровне ${role.toUpperCase()} должен быть сплошным 3×3`
+            : smallRole
+              ? `В уровне ${role.toUpperCase()} должен быть сплошным 2×2`
+              : `В уровне ${role.toUpperCase()} должен быть каноничной фигурой гейта`,
+          cells: body,
+        });
+        continue;
+      }
+    }
+
     // У каноничной фигуры размер зафиксирован самой фигурой (3×3), поэтому
     // диапазон 2..32 проверяется только для сплошных прямоугольников.
-    if (solid && (w < 2 || w > 32 || h < 2 || h > 32)) {
+    if (!strictShapes && solid && (w < 2 || w > 32 || h < 2 || h > 32)) {
       errors.push({
         code: "ERR_BODY_SIZE",
         message: "Размер тела 2×2..32×32",
