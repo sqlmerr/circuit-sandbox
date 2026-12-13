@@ -2,17 +2,17 @@
 <html lang="ru">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <title>Pixel Logic Circuits</title>
-  <script type="module" crossorigin src="/circuit-sandbox/assets/index-Dk5D3e-I.js"></script>
-  <link rel="stylesheet" crossorigin href="/circuit-sandbox/assets/index-q7VTHlSc.css">
+  <script type="module" crossorigin src="/circuit-sandbox/assets/index-CVQ2wB6e.js"></script>
+  <link rel="stylesheet" crossorigin href="/circuit-sandbox/assets/index-DAexL3sE.css">
 </head>
 <body>
   <canvas id="viewport"></canvas>
 
   <div id="dock-left" class="dock">
     <div id="panel-levels" class="panel" data-panel="levels">
-      <div class="panel-header"><span>Уровни</span><button class="collapse-btn" title="Свернуть">▾</button></div>
+      <div class="panel-header"><span>Уровни</span><button class="collapse-btn" title="Свернуть" aria-label="Свернуть панель" aria-expanded="true"></button></div>
       <div class="panel-body">
         <div id="levels-progress">Пройдено 0 / 0</div>
         <div id="level-list"></div>
@@ -20,41 +20,46 @@
     </div>
 
     <div id="panel-toolbar" class="panel" data-panel="toolbar">
-      <div class="panel-header"><span>Инструменты</span><button class="collapse-btn" title="Свернуть">▾</button></div>
+      <div class="panel-header"><span>Инструменты</span><button class="collapse-btn" title="Свернуть" aria-label="Свернуть панель" aria-expanded="true"></button></div>
       <div class="panel-body">
         <div id="tool-buttons">
           <button id="tool-brush" class="tool-btn" title="Кисть (B)">B</button>
+          <button id="tool-erase" class="tool-btn" title="Ластик (E)">E</button>
           <button id="tool-select" class="tool-btn" title="Выделение (M): Ctrl+C / Ctrl+X / Ctrl+V, Enter — применить">M</button>
           <button id="tool-stamp" class="tool-btn" title="Штамп (P)">S</button>
           <button id="tool-pipette" class="tool-btn" title="Пипетка (I)">I</button>
           <button id="tool-inspect" class="tool-btn" title="Инспектор (Q): наведи или нажми на пиксель, чтобы увидеть структуру, сеть и входы/выходы">Q</button>
+          <button id="tool-undo" class="tool-btn" title="Отменить (Ctrl+Z)" aria-label="Отменить"></button>
+          <button id="tool-redo" class="tool-btn" title="Вернуть (Ctrl+Shift+Z)" aria-label="Вернуть"></button>
+          <button id="tool-rotate" class="tool-btn" title="Повернуть штамп на 90° (R)" aria-label="Повернуть штамп на 90°"></button>
+          <button id="tool-pan" class="tool-btn" title="Панорама одним пальцем (или двумя пальцами — всегда)" aria-label="Панорама" aria-pressed="false"></button>
         </div>
         <div class="row">
-          <button id="tool-clear" class="btn danger" title="Удалить всё полотно (нужно подтвердить)">Очистить</button>
-          <button id="tool-resize" class="btn" title="Изменить размер холста">Размер</button>
+          <button id="tool-clear" class="btn danger" title="Удалить всё полотно (нужно подтвердить)"><span class="ui-icon icon-trash" aria-hidden="true"></span><span id="tool-clear-label">Очистить</span></button>
+          <button id="tool-resize" class="btn" title="Изменить размер холста"><span class="ui-icon icon-scaling" aria-hidden="true"></span><span>Размер</span></button>
         </div>
       </div>
     </div>
 
     <div id="panel-demos" class="panel" data-panel="demos">
-      <div class="panel-header"><span>Демо</span><button class="collapse-btn" title="Свернуть">▾</button></div>
+      <div class="panel-header"><span>Демо</span><button class="collapse-btn" title="Свернуть" aria-label="Свернуть панель" aria-expanded="true"></button></div>
       <div class="panel-body"><div id="demo-list"></div></div>
     </div>
 
     <div id="panel-stamps" class="panel" data-panel="stamps">
-      <div class="panel-header"><span>Штампы</span><button class="collapse-btn" title="Свернуть">▾</button></div>
+      <div class="panel-header"><span>Штампы</span><button class="collapse-btn" title="Свернуть" aria-label="Свернуть панель" aria-expanded="true"></button></div>
       <div class="panel-body"><div id="stamp-palette"></div></div>
     </div>
 
     <div id="panel-wires" class="panel" data-panel="wires">
-      <div class="panel-header"><span>Цвета</span><button class="collapse-btn" title="Свернуть">▾</button></div>
+      <div class="panel-header"><span>Цвета</span><button class="collapse-btn" title="Свернуть" aria-label="Свернуть панель" aria-expanded="true"></button></div>
       <div class="panel-body"><div id="wire-palette"></div></div>
     </div>
   </div>
 
   <div id="dock-right" class="dock">
     <div id="panel-level-hud" class="panel hidden" data-panel="level-hud">
-      <div class="panel-header"><span id="level-chapter">Уровень</span><button class="collapse-btn" title="Свернуть">▾</button></div>
+      <div class="panel-header"><span id="level-chapter">Уровень</span><button class="collapse-btn" title="Свернуть" aria-label="Свернуть панель" aria-expanded="true"></button></div>
       <div class="panel-body">
         <div id="level-title" class="level-title"></div>
         <div class="row level-meta">
@@ -72,12 +77,12 @@
     </div>
 
     <div id="panel-sim" class="panel" data-panel="sim">
-      <div class="panel-header"><span>Симуляция</span><button class="collapse-btn" title="Свернуть">▾</button></div>
+      <div class="panel-header"><span>Симуляция</span><button class="collapse-btn" title="Свернуть" aria-label="Свернуть панель" aria-expanded="true"></button></div>
       <div class="panel-body">
         <div class="row">
-          <button id="sim-play" class="btn">▶</button>
-          <button id="sim-step" class="btn">Шаг</button>
-          <button id="sim-reset" class="btn">Выкл</button>
+          <button id="sim-play" class="btn" title="Пуск / пауза" aria-label="Пуск / пауза"><span class="play-glyph" aria-hidden="true"></span></button>
+          <button id="sim-step" class="btn"><span class="ui-icon icon-step-forward" aria-hidden="true"></span><span>Шаг</span></button>
+          <button id="sim-reset" class="btn"><span class="ui-icon icon-power" aria-hidden="true"></span><span>Выкл</span></button>
         </div>
         <label id="sim-speed">Скорость
           <input type="range" id="sim-speed-slider" min="1" max="60" value="10" />
@@ -86,21 +91,21 @@
       </div>
     </div>
 
-    <div id="panel-inspect" class="panel" data-panel="inspect">
-      <div class="panel-header"><span>Инспектор</span><button class="collapse-btn" title="Свернуть">▾</button></div>
+    <div id="panel-inspect" class="panel hidden" data-panel="inspect">
+      <div class="panel-header"><span>Инспектор</span><button class="collapse-btn" title="Свернуть" aria-label="Свернуть панель" aria-expanded="true"></button></div>
       <div class="panel-body">
         <div id="inspect-body" class="inspect-empty">Наведи или нажми инструментом «Инспектор» (Q) на пиксель схемы.</div>
       </div>
     </div>
 
     <div id="panel-view" class="panel" data-panel="view">
-      <div class="panel-header"><span>Вид</span><button class="collapse-btn" title="Свернуть">▾</button></div>
+      <div class="panel-header"><span>Вид</span><button class="collapse-btn" title="Свернуть" aria-label="Свернуть панель" aria-expanded="true"></button></div>
       <div class="panel-body">
         <div class="row">
           <span class="row-label">Канвас</span>
           <button id="view-zoom-out" class="btn" title="Отдалить (−)">−</button>
           <button id="view-zoom-in" class="btn" title="Приблизить (+)">+</button>
-          <button id="view-fit" class="btn" title="Вписать схему в экран">Вписать</button>
+          <button id="view-fit" class="btn" title="Вписать схему в экран"><span class="fit-glyph" aria-hidden="true"></span><span>Вписать</span></button>
         </div>
         <div class="row">
           <span class="row-label">Интерфейс</span>
@@ -110,19 +115,19 @@
         </div>
         <div class="row">
           <span class="row-label">Файл</span>
-          <button id="imp-open" class="btn" title="Открыть схему из картинки (PNG/JPG/WebP) или JSON (Ctrl+O)">Открыть</button>
+          <button id="imp-open" class="btn" title="Открыть схему из картинки (PNG/JPG/WebP) или JSON (Ctrl+O)"><span class="ui-icon icon-folder-open" aria-hidden="true"></span><span>Открыть</span></button>
           <input type="file" id="imp-file" accept="image/*,.json,application/json" />
           <div id="exp-menu" class="menu">
-            <button id="exp-toggle" class="btn" title="Экспорт схемы: PNG (1), JSON (2), SVG (3)" aria-haspopup="menu" aria-expanded="false">Экспорт ▾</button>
+            <button id="exp-toggle" class="btn" title="Экспорт схемы: PNG (1), JSON (2), SVG (3)" aria-haspopup="menu" aria-expanded="false"><span class="ui-icon icon-download" aria-hidden="true"></span><span>Экспорт</span><span class="chevron" aria-hidden="true"></span></button>
             <div id="exp-dropdown" class="menu-list hidden" role="menu">
               <button class="menu-item" data-fmt="png" role="menuitem" title="Скачать PNG — основной формат, с метаданными схемы (1)">
-                <span class="menu-label">PNG</span><span class="menu-hint">картинка · 1</span>
+                <span class="menu-main"><span class="ui-icon icon-image" aria-hidden="true"></span><span class="menu-label">PNG</span></span><span class="menu-hint">картинка · 1</span>
               </button>
               <button class="menu-item" data-fmt="json" role="menuitem" title="Скачать JSON — данные, для отладки и обмена (2)">
-                <span class="menu-label">JSON</span><span class="menu-hint">данные · 2</span>
+                <span class="menu-main"><span class="ui-icon icon-file-json" aria-hidden="true"></span><span class="menu-label">JSON</span></span><span class="menu-hint">данные · 2</span>
               </button>
               <button class="menu-item" data-fmt="svg" role="menuitem" title="Скачать SVG — векторный рендер схемы (3)">
-                <span class="menu-label">SVG</span><span class="menu-hint">вектор · 3</span>
+                <span class="menu-main"><span class="ui-icon icon-file-code" aria-hidden="true"></span><span class="menu-label">SVG</span></span><span class="menu-hint">вектор · 3</span>
               </button>
             </div>
           </div>
@@ -136,7 +141,7 @@
 
   <div id="dock-bottom" class="dock">
     <div id="panel-errors" class="panel" data-panel="errors">
-      <div class="panel-header"><span>Ошибки</span><button class="collapse-btn" title="Свернуть">▾</button></div>
+      <div class="panel-header"><span>Ошибки</span><button class="collapse-btn" title="Свернуть" aria-label="Свернуть панель" aria-expanded="true"></button></div>
       <div class="panel-body"><div id="error-list"></div></div>
     </div>
     <div id="panel-status" class="panel">
@@ -146,7 +151,23 @@
   </div>
 
   <div id="inspect-tooltip" class="hidden"></div>
-  <button id="ui-show" title="Показать интерфейс (H)">☰</button>
+  <button id="ui-show" title="Показать интерфейс (H)" aria-label="Показать интерфейс"><span class="menu-glyph" aria-hidden="true"></span></button>
+
+  <!-- Сенсорные контролы камеры: видны только на узких экранах / с coarse pointer -->
+  <div id="mobile-camera" aria-label="Камера">
+    <button id="mc-zoom-in" class="btn" title="Приблизить">+</button>
+    <button id="mc-zoom-out" class="btn" title="Отдалить">−</button>
+    <button id="mc-fit" class="btn" title="Вписать схему в экран" aria-label="Вписать схему в экран"><span class="fit-glyph" aria-hidden="true"></span></button>
+  </div>
+
+  <!-- Действия выделения: на телефоне нет Enter/Esc/Ctrl+C, поэтому плавающая панель -->
+  <div id="selection-actions" class="hidden" aria-label="Действия выделения">
+    <button id="sel-ok" class="btn active" title="Применить (Enter)"><span class="check-glyph" aria-hidden="true"></span><span>Готово</span></button>
+    <button id="sel-cancel" class="btn" title="Отмена (Esc)" aria-label="Отмена"><span class="x-glyph" aria-hidden="true"></span></button>
+    <button id="sel-copy" class="btn" title="Копировать (Ctrl+C)"><span class="copy-glyph" aria-hidden="true"></span><span>Копия</span></button>
+    <button id="sel-cut" class="btn" title="Вырезать (Ctrl+X)">Вырезать</button>
+    <button id="sel-paste" class="btn" title="Вставить (Ctrl+V)">Вставить</button>
+  </div>
 
   <div id="level-banner" class="hidden" role="status" aria-live="polite">
     <div class="level-banner-title">Уровень пройден!</div>
@@ -177,7 +198,7 @@
       <div class="resize-anchor-row">
         <span class="row-label">Положение</span>
         <div id="resize-anchor">
-          <button class="btn anchor-btn" data-ax="0" data-ay="0" title="Сверху слева">↖</button><button class="btn anchor-btn" data-ax="0.5" data-ay="0" title="Сверху по центру">↑</button><button class="btn anchor-btn" data-ax="1" data-ay="0" title="Сверху справа">↗</button><button class="btn anchor-btn" data-ax="0" data-ay="0.5" title="Слева по центру">←</button><button class="btn anchor-btn" data-ax="0.5" data-ay="0.5" title="По центру">•</button><button class="btn anchor-btn" data-ax="1" data-ay="0.5" title="Справа по центру">→</button><button class="btn anchor-btn" data-ax="0" data-ay="1" title="Снизу слева">↙</button><button class="btn anchor-btn" data-ax="0.5" data-ay="1" title="Снизу по центру">↓</button><button class="btn anchor-btn" data-ax="1" data-ay="1" title="Снизу справа">↘</button>
+          <button class="btn anchor-btn" data-ax="0" data-ay="0" title="Сверху слева" aria-label="Сверху слева"><span class="anchor-arrow" style="--rot: -45deg"></span></button><button class="btn anchor-btn" data-ax="0.5" data-ay="0" title="Сверху по центру" aria-label="Сверху по центру"><span class="anchor-arrow" style="--rot: 0deg"></span></button><button class="btn anchor-btn" data-ax="1" data-ay="0" title="Сверху справа" aria-label="Сверху справа"><span class="anchor-arrow" style="--rot: 45deg"></span></button><button class="btn anchor-btn" data-ax="0" data-ay="0.5" title="Слева по центру" aria-label="Слева по центру"><span class="anchor-arrow" style="--rot: -90deg"></span></button><button class="btn anchor-btn" data-ax="0.5" data-ay="0.5" title="По центру" aria-label="По центру"><span class="anchor-dot"></span></button><button class="btn anchor-btn" data-ax="1" data-ay="0.5" title="Справа по центру" aria-label="Справа по центру"><span class="anchor-arrow" style="--rot: 90deg"></span></button><button class="btn anchor-btn" data-ax="0" data-ay="1" title="Снизу слева" aria-label="Снизу слева"><span class="anchor-arrow" style="--rot: -135deg"></span></button><button class="btn anchor-btn" data-ax="0.5" data-ay="1" title="Снизу по центру" aria-label="Снизу по центру"><span class="anchor-arrow" style="--rot: 180deg"></span></button><button class="btn anchor-btn" data-ax="1" data-ay="1" title="Снизу справа" aria-label="Снизу справа"><span class="anchor-arrow" style="--rot: 135deg"></span></button>
         </div>
       </div>
       <div id="resize-warn" class="resize-warn hidden"></div>
