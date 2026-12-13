@@ -5,7 +5,7 @@ import type { Grid2D, IR, ParseError } from "../core/types";
 import type { InspectIndex } from "../core/inspect";
 
 export type Mode = "edit" | "run";
-export type ToolName = "stamp" | "brush" | "pipette" | "select" | "inspect";
+export type ToolName = "stamp" | "brush" | "erase" | "pipette" | "select" | "inspect";
 export type StampType =
   | "and" | "or" | "xor" | "not"
   | "high" | "bulb" | "clock"

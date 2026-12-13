@@ -127,7 +127,7 @@ export function render(viewport: Viewport, s: State, _canvas: HTMLCanvasElement,
     ctx.globalAlpha = 1.0;
   }
 
-  if (s.tool === "brush" && mode === "edit") {
+  if ((s.tool === "brush" || s.tool === "erase") && mode === "edit") {
     drawBrushGhost(ctx, cam, s);
   }
 
@@ -370,7 +370,7 @@ const BRUSH_GHOST_ALPHA = 0.5;
 function drawBrushGhost(ctx: CanvasRenderingContext2D, cam: Camera, s: State) {
   const { ghostX: gx, ghostY: gy } = s;
   if (gx < 0 || gy < 0 || gx >= s.grid.width || gy >= s.grid.height) return;
-  const idx = s.ghostErase ? EMPTY_STAMP : s.brushColor;
+  const idx = s.ghostErase || s.tool === "erase" ? EMPTY_STAMP : s.brushColor;
   const sx = gx * cam.scale + cam.ox;
   const sy = gy * cam.scale + cam.oy;
   const forbidden = brushForbidden(s, gx, gy, idx);

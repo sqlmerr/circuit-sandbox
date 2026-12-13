@@ -1,6 +1,6 @@
-import { initState, apply, MAX_CELL_SCALE, type State, type Action, type FloatingSelection, type StampType, type LevelView } from "./state";
+import { initState, apply, MAX_CELL_SCALE, type State, type Action, type Camera, type FloatingSelection, type StampType, type LevelView } from "./state";
 import { render } from "./render";
-import { screenToGrid, type Viewport } from "./camera";
+import { screenToGrid, pinchCamera, type Viewport, type ScreenPoint } from "./camera";
 import { buildPanels, type PanelBind } from "./panel";
 import { UndoStack } from "./undo";
 import * as tools from "./tools";
@@ -16,7 +16,7 @@ import {
 } from "./selection";
 import { parse } from "../core/parse";
 import { createSim, step as simStep } from "../core/sim";
-import { createGrid2D, copyGrid2D } from "../core/types";
+import { createGrid2D, copyGrid2D, setPixel } from "../core/types";
 import type { SimState, Grid2D } from "../core/types";
 import { buildInspectIndex, describeCell, formatHitSummary } from "../core/inspect";
 import type { InspectHit } from "../core/inspect";
@@ -59,6 +59,9 @@ const undo = new UndoStack();
 const simCtx: SimCtx = { sim: createSim(emptyIr()), dirty: false };
 let activeLevel: LevelRuntime | null = null;
 let sandboxSnapshot: Grid2D | null = null;
+/** Режим «Пан» кнопкой на тулбаре: один палец/ЛКМ двигает камеру, а не рисует.
+ *  Нужен на сенсорных экранах, где нет ни пробела, ни средней кнопки мыши. */
+let panMode = false;
 let levelProgress = loadLevelProgress();
 
 const persisted = loadFromLocal();
@@ -96,6 +99,8 @@ function dispatch(a: Action): void {
   state = apply(state, a);
   // запомнить выбранный инструмент (восстанавливается при перезагрузке)
   if (a.kind === "tool") {
+    panMode = false;
+    canvas.style.cursor = "";
     const p = loadPrefs();
     p.tool = a.tool;
     savePrefs(p);
@@ -117,8 +122,9 @@ function syncPanels(): void {
     panels.setLevelRestrictions(null, null);
   }
   updateLevelHud();
-  simPlay.textContent = state.sim.running ? "⏸" : "▶";
+  simPlay.classList.toggle("playing", state.sim.running);
   syncInspectPanel();
+  updateTouchUi();
 }
 
 function currentInspectHit(pos: { x: number; y: number } | null): InspectHit | null {
@@ -321,6 +327,7 @@ function enterLevel(id: string, fromSandbox = true): void {
   panels.showVictory(null);
   panels.renderLevels(CHAPTERS, levelProgress, def.id);
   normalizeLevelTools(def);
+  expandLevelHudOnSmallScreen();
   syncPanels();
   fitView();
   doParse();
@@ -561,19 +568,52 @@ function startSelectionMove(gx: number, gy: number): void {
   };
 }
 
-// ---- pointer handling ----
+// ---- pointer handling: мышь и касания единым кодом (Pointer Events) ----
+// Один указатель: рисование/инструменты как раньше мышью. Два пальца: щипок
+// (зум) + панорама центром жеста, текущий штрих при этом отменяется. Режим
+// «Пан» (panMode, кнопка на тулбаре) — панорама одним пальцем.
 let spaceDown = false;
-let panning = false;
-let panStartX = 0;
-let panStartY = 0;
+const activePointers = new Map<number, ScreenPoint>();
+let pinch: { startDist: number; startCenter: ScreenPoint; startCam: Camera } | null = null;
+let panPointerId: number | null = null;
+let panLastX = 0;
+let panLastY = 0;
+let drawPointerId: number | null = null;
+let drawErase = false;
+let lastDrawCell: { x: number; y: number } | null = null;
+// Сенсорный штамп: палец закрывает цель, поэтому касание только двигает
+// призрак, а штамп ставится в точке отпускания.
+let pendingStampPointerId: number | null = null;
 
 function toScreen(e: MouseEvent | WheelEvent): [number, number] {
   const rect = canvas.getBoundingClientRect();
   return [e.clientX - rect.left, e.clientY - rect.top];
 }
 
+function gridAt(clientX: number, clientY: number): [number, number] {
+  const rect = canvas.getBoundingClientRect();
+  return screenToGrid(viewport(), clientX - rect.left, clientY - rect.top);
+}
+
 function inEdit(): boolean {
   return state.mode === "edit";
+}
+
+// Штрих кистью/ластиком: клетки между предыдущим событием и текущим
+// дорисовываются линией (быстрый палец приходит редкими событиями — без
+// интерполяции в проводе были бы дыры), а коммит в undo — один на штрих.
+function paintStroke(toX: number, toY: number, erase: boolean): void {
+  if (!inEdit()) return;
+  const from = lastDrawCell ?? { x: toX, y: toY };
+  let g: Grid2D | null = null;
+  for (const [x, y] of tools.lineCells(from.x, from.y, toX, toY)) {
+    if (x < 0 || y < 0 || x >= state.grid.width || y >= state.grid.height) continue;
+    const v = erase ? 0 : state.brushColor;
+    if (!g) g = copyGrid2D(state.grid);
+    if (g.data[y * g.width + x] !== v) setPixel(g, x, y, v);
+  }
+  lastDrawCell = { x: toX, y: toY };
+  if (g) commitEdit(g);
 }
 
 // Клик в run-режиме по источнику с рантайм-значением: переключатель (SWITCH)
@@ -616,79 +656,66 @@ function toggleRunInput(gx: number, gy: number): void {
   if (activeLevel) updateLevelHud();
 }
 
-canvas.addEventListener("mousemove", (e) => {
-  const [sx, sy] = toScreen(e);
-  const [gx, gy] = screenToGrid(viewport(), sx, sy);
-
-  if (spaceDown || panning) {
-    dispatch({ kind: "pan", dx: e.clientX - panStartX, dy: e.clientY - panStartY });
-    panStartX = e.clientX;
-    panStartY = e.clientY;
-    render(viewport(), state, canvas, ctx);
-    return;
-  }
-
-  state = apply(state, { kind: "ghostPos", x: gx, y: gy });
-  // ПКМ тянет — стирает, значит призрак кисти показывает «стереть», а не цвет
-  state = apply(state, { kind: "ghostErase", on: e.buttons === 2 });
-  panels.setCoords(gx, gy);
-  if (state.tool === "inspect") {
-    state = apply(state, { kind: "inspectHover", pos: inGrid(gx, gy) ? { x: gx, y: gy } : null });
-  }
-  updateInspectTooltip(e.clientX, e.clientY);
-
-  // Выделение: тянем новый прямоугольник или перемещаем плавающий призрак.
-  if (inEdit() && state.tool === "select") {
-    if (selectDrag?.kind === "rect") {
-      const rect = normalizeRect(
-        selectDrag.startX,
-        selectDrag.startY,
-        gx,
-        gy,
-        state.grid.width,
-        state.grid.height,
-      );
-      state = apply(state, { kind: "selection", rect });
-    } else if (selectDrag?.kind === "move" && state.floating) {
-      if (gx !== selectDrag.startX || gy !== selectDrag.startY) selectDrag.moved = true;
-      state = apply(state, {
-        kind: "floatingPos",
-        x: gx - selectDrag.offsetX,
-        y: gy - selectDrag.offsetY,
-      });
-    }
-    render(viewport(), state, canvas, ctx);
-    return;
-  }
-
-  // ЛКМ тянет — рисует кистью, ПКМ тянет — стирает
-  if (inEdit()) {
-    if (e.buttons === 1 && state.tool === "brush") {
-      commitEdit(tools.brushAt(state, gx, gy));
-    } else if (e.buttons === 2) {
-      commitEdit(tools.eraseAt(state, gx, gy));
-    }
-  }
+function doUndoRedo(redo: boolean): void {
+  const g = redo ? undo.redo() : undo.undo();
+  if (!g) return;
+  state = apply(state, { kind: "floating", floating: null });
+  state = apply(state, { kind: "grid", grid: g });
+  if (activeLevel) activeLevel.streak = 0;
+  else saveToLocal(state.grid);
+  scheduleParse();
+  syncPanels();
   render(viewport(), state, canvas, ctx);
-});
+}
 
-canvas.addEventListener("mousedown", (e) => {
-  const [sx, sy] = toScreen(e);
-  const [gx, gy] = screenToGrid(viewport(), sx, sy);
+canvas.addEventListener("pointerdown", (e) => {
+  try {
+    canvas.setPointerCapture(e.pointerId);
+  } catch {
+    /* захват не обязателен, но без него жест может увести указатель с канваса */
+  }
+  activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  const [gx, gy] = gridAt(e.clientX, e.clientY);
+  const isMouse = e.pointerType === "mouse";
 
-  // middle button: pan
-  if (e.button === 1) {
-    panning = true;
-    panStartX = e.clientX;
-    panStartY = e.clientY;
-    // подавить автоскролл браузера
+  // Второй палец: начинается щипок. Недоведённый штрих/выделение отменяем,
+  // чтобы палец, опустившийся на схему, не дорисовал линию до отпускания.
+  if (activePointers.size >= 2) {
+    drawPointerId = null;
+    drawErase = false;
+    lastDrawCell = null;
+    panPointerId = null;
+    pendingStampPointerId = null;
+    selectDrag = null;
+    if (activePointers.size === 2) {
+      const rect = canvas.getBoundingClientRect();
+      const [a, b] = [...activePointers.values()];
+      pinch = {
+        startDist: Math.hypot(a.x - b.x, a.y - b.y) || 1,
+        startCenter: { x: (a.x + b.x) / 2 - rect.left, y: (a.y + b.y) / 2 - rect.top },
+        startCam: { ...state.cam },
+      };
+    }
     e.preventDefault();
+    render(viewport(), state, canvas, ctx);
+    return;
+  }
+
+  // Панорама: пробел + мышь, средняя кнопка мыши или кнопка «Пан».
+  if (
+    (panMode || (isMouse && e.button === 1) || (isMouse && spaceDown)) &&
+    !(isMouse && e.button === 2)
+  ) {
+    panPointerId = e.pointerId;
+    panLastX = e.clientX;
+    panLastY = e.clientY;
+    if (e.button === 1) e.preventDefault(); // подавить автоскролл браузера
     return;
   }
 
   // right button: erase (no camera pan). У инструмента выделения — отмена
   // плавающего призрака/выделения, чтобы не стирать схему случайно.
-  if (e.button === 2) {
+  if (isMouse && e.button === 2) {
     if (inEdit()) {
       if (state.tool === "select") {
         if (!cancelFloatingSelection()) clearSelectionState();
@@ -698,6 +725,9 @@ canvas.addEventListener("mousedown", (e) => {
         updateInspectTooltip(e.clientX, e.clientY);
       } else {
         commitEdit(tools.eraseAt(state, gx, gy));
+        drawPointerId = e.pointerId;
+        drawErase = true;
+        lastDrawCell = { x: gx, y: gy };
       }
     }
     state = apply(state, { kind: "ghostErase", on: true });
@@ -705,25 +735,25 @@ canvas.addEventListener("mousedown", (e) => {
     return;
   }
 
+  if (isMouse && e.button !== 0) return;
+
   if (!inEdit()) {
-    // run-режим: клик по SWITCH/HIGH переключает его значение (в т.ч. на паузе),
-    // но инструмент «Инспектор» перехватывает клик для показа информации.
-    // Исключение — переключатель в уровне: в «анализе» цель достигается именно
-    // щелчками, поэтому клик по SWITCH важнее инспекции.
-    if (e.button === 0) {
-      const inputHit = activeLevel ? runHitAt(gx, gy) : null;
-      if (inputHit?.kind === "switch") {
-        toggleRunInput(gx, gy);
-      } else if (state.tool === "inspect") {
-        const pos = inGrid(gx, gy) ? { x: gx, y: gy } : null;
-        const same = state.inspect.pinned?.x === pos?.x && state.inspect.pinned?.y === pos?.y;
-        state = apply(state, { kind: "inspectPin", pos: same ? null : pos });
-        syncInspectPanel();
-        updateInspectTooltip(e.clientX, e.clientY);
-        render(viewport(), state, canvas, ctx);
-      } else {
-        toggleRunInput(gx, gy);
-      }
+    // run-режим: клик/тап по SWITCH/HIGH переключает его значение (в т.ч. на
+    // паузе), но инструмент «Инспектор» перехватывает клик для показа
+    // информации. Исключение — переключатель в уровне: в «анализе» цель
+    // достигается именно щелчками, поэтому клик по SWITCH важнее инспекции.
+    const inputHit = activeLevel ? runHitAt(gx, gy) : null;
+    if (inputHit?.kind === "switch") {
+      toggleRunInput(gx, gy);
+    } else if (state.tool === "inspect") {
+      const pos = inGrid(gx, gy) ? { x: gx, y: gy } : null;
+      const same = state.inspect.pinned?.x === pos?.x && state.inspect.pinned?.y === pos?.y;
+      state = apply(state, { kind: "inspectPin", pos: same ? null : pos });
+      syncInspectPanel();
+      updateInspectTooltip(e.clientX, e.clientY);
+      render(viewport(), state, canvas, ctx);
+    } else {
+      toggleRunInput(gx, gy);
     }
     return;
   }
@@ -763,11 +793,13 @@ canvas.addEventListener("mousedown", (e) => {
           moved: false,
           lifted: false,
         };
+        drawPointerId = e.pointerId;
       } else {
         toast("Enter — вставить · Esc — отмена");
       }
     } else if (state.selection && insideRect(state.selection, gx, gy)) {
       startSelectionMove(gx, gy);
+      drawPointerId = e.pointerId;
     } else if (!inGrid(gx, gy)) {
       clearSelectionState();
     } else {
@@ -776,6 +808,7 @@ canvas.addEventListener("mousedown", (e) => {
         rect: { x: gx, y: gy, w: 1, h: 1 },
       });
       selectDrag = { kind: "rect", startX: gx, startY: gy };
+      drawPointerId = e.pointerId;
     }
     render(viewport(), state, canvas, ctx);
     return;
@@ -783,25 +816,275 @@ canvas.addEventListener("mousedown", (e) => {
 
   switch (state.tool) {
     case "stamp": {
-      commitEdit(tools.stampGrid(state, gx, gy));
+      if (e.pointerType === "touch") {
+        // Призрак едет за пальцем, штамп — по отпусканию (см. endPointer).
+        pendingStampPointerId = e.pointerId;
+        drawPointerId = e.pointerId;
+        state = apply(state, { kind: "ghostPos", x: gx, y: gy });
+      } else {
+        commitEdit(tools.stampGrid(state, gx, gy));
+      }
       break;
     }
     case "brush": {
       commitEdit(tools.brushAt(state, gx, gy));
+      drawPointerId = e.pointerId;
+      drawErase = false;
+      lastDrawCell = { x: gx, y: gy };
+      break;
+    }
+    case "erase": {
+      commitEdit(tools.eraseAt(state, gx, gy));
+      drawPointerId = e.pointerId;
+      drawErase = true;
+      lastDrawCell = { x: gx, y: gy };
       break;
     }
   }
   render(viewport(), state, canvas, ctx);
 });
 
-canvas.addEventListener("contextmenu", (e) => e.preventDefault());
+canvas.addEventListener("pointermove", (e) => {
+  if (activePointers.has(e.pointerId)) {
+    activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  }
 
-canvas.addEventListener("wheel", (e) => {
-  e.preventDefault();
-  const [sx, sy] = toScreen(e);
-  dispatch({ kind: "zoom", delta: e.deltaY, cx: sx, cy: sy });
+  // Щипок двумя пальцами: зум относительно центра + панорама его смещением.
+  if (pinch && activePointers.size >= 2) {
+    const rect = canvas.getBoundingClientRect();
+    const [a, b] = [...activePointers.values()];
+    const dist = Math.hypot(a.x - b.x, a.y - b.y) || 1;
+    const center: ScreenPoint = {
+      x: (a.x + b.x) / 2 - rect.left,
+      y: (a.y + b.y) / 2 - rect.top,
+    };
+    state = apply(state, {
+      kind: "setCam",
+      cam: pinchCamera(pinch.startCam, pinch.startCenter, center, dist / pinch.startDist),
+    });
+    render(viewport(), state, canvas, ctx);
+    return;
+  }
+
+  const [gx, gy] = gridAt(e.clientX, e.clientY);
+
+  if (panPointerId === e.pointerId) {
+    dispatch({ kind: "pan", dx: e.clientX - panLastX, dy: e.clientY - panLastY });
+    panLastX = e.clientX;
+    panLastY = e.clientY;
+    render(viewport(), state, canvas, ctx);
+    return;
+  }
+
+  state = apply(state, { kind: "ghostPos", x: gx, y: gy });
+  const eraseGesture =
+    state.tool === "erase" || drawErase || (e.pointerType === "mouse" && e.buttons === 2);
+  state = apply(state, { kind: "ghostErase", on: eraseGesture });
+  panels.setCoords(gx, gy);
+  if (state.tool === "inspect") {
+    state = apply(state, { kind: "inspectHover", pos: inGrid(gx, gy) ? { x: gx, y: gy } : null });
+  }
+  if (e.pointerType === "touch") {
+    inspectTooltip.classList.add("hidden");
+  } else {
+    updateInspectTooltip(e.clientX, e.clientY);
+  }
+
+  // Выделение: тянем новый прямоугольник или перемещаем плавающий призрак.
+  if (inEdit() && state.tool === "select" && selectDrag && drawPointerId === e.pointerId) {
+    if (selectDrag.kind === "rect") {
+      const rect = normalizeRect(
+        selectDrag.startX,
+        selectDrag.startY,
+        gx,
+        gy,
+        state.grid.width,
+        state.grid.height,
+      );
+      state = apply(state, { kind: "selection", rect });
+    } else if (selectDrag.kind === "move" && state.floating) {
+      if (gx !== selectDrag.startX || gy !== selectDrag.startY) selectDrag.moved = true;
+      state = apply(state, {
+        kind: "floatingPos",
+        x: gx - selectDrag.offsetX,
+        y: gy - selectDrag.offsetY,
+      });
+    }
+    render(viewport(), state, canvas, ctx);
+    return;
+  }
+
+  // Ведём штрих кисти/ластика (ЛКМ, ПКМ-ластик или палец).
+  if (
+    inEdit() &&
+    drawPointerId === e.pointerId &&
+    (state.tool === "brush" || state.tool === "erase")
+  ) {
+    paintStroke(gx, gy, eraseGesture);
+  }
   render(viewport(), state, canvas, ctx);
 });
+
+function endPointer(e: PointerEvent): void {
+  const wasDraw = drawPointerId === e.pointerId;
+  activePointers.delete(e.pointerId);
+  if (activePointers.size < 2) pinch = null;
+  if (panPointerId === e.pointerId) panPointerId = null;
+  if (pendingStampPointerId === e.pointerId) {
+    pendingStampPointerId = null;
+    if (e.type === "pointerup" && inEdit() && state.tool === "stamp") {
+      const [gx, gy] = gridAt(e.clientX, e.clientY);
+      state = apply(state, { kind: "ghostPos", x: gx, y: gy });
+      commitEdit(tools.stampGrid(state, gx, gy));
+    }
+  }
+  if (wasDraw) {
+    // Клик по выделению без протяжки не должен оставлять «поднятый» призрак:
+    // возвращаем обычное выделение. Уже вставленный призрак (lifted=false)
+    // остаётся, пока его не применят Enter или не отменят Esc.
+    if (selectDrag?.kind === "move" && !selectDrag.moved && selectDrag.lifted) {
+      state = apply(state, { kind: "floating", floating: null });
+    }
+    drawPointerId = null;
+    drawErase = false;
+    lastDrawCell = null;
+    selectDrag = null;
+  }
+  state = apply(state, { kind: "ghostErase", on: false });
+  render(viewport(), state, canvas, ctx);
+}
+
+canvas.addEventListener("pointerup", endPointer);
+canvas.addEventListener("pointercancel", endPointer);
+
+window.addEventListener("blur", () => {
+  activePointers.clear();
+  pinch = null;
+  panPointerId = null;
+  drawPointerId = null;
+  drawErase = false;
+  lastDrawCell = null;
+  pendingStampPointerId = null;
+  spaceDown = false;
+  selectDrag = null;
+  state = apply(state, { kind: "ghostErase", on: false });
+});
+
+canvas.addEventListener("contextmenu", (e) => e.preventDefault());
+
+canvas.addEventListener(
+  "wheel",
+  (e) => {
+    e.preventDefault();
+    const [sx, sy] = toScreen(e);
+    dispatch({ kind: "zoom", delta: e.deltaY, cx: sx, cy: sy });
+    render(viewport(), state, canvas, ctx);
+  },
+  { passive: false },
+);
+
+// Двойное нажатие/клик — приблизить к точке (на телефоне — второй путь к зумму
+// помимо щипка).
+canvas.addEventListener("dblclick", (e) => {
+  const [sx, sy] = toScreen(e);
+  dispatch({ kind: "zoom", delta: -1, cx: sx, cy: sy });
+  render(viewport(), state, canvas, ctx);
+});
+
+// iOS Safari шлёт gesturestart на щипок страницы — глушим на канвасе, жест
+// целиком обслуживает pinchCamera выше.
+(canvas as unknown as HTMLElement).addEventListener("gesturestart", (e: Event) =>
+  e.preventDefault(),
+);
+
+// ---- сенсорный UI: кнопки вместо горячих клавиш ----
+// На телефоне нет Ctrl+Z/R/Enter/Esc/Ctrl+C — все эти действия дублируются
+// кнопками; на десктопе они просто ещё один способ сделать то же самое.
+const panBtn = el<HTMLButtonElement>("tool-pan");
+const rotateBtn = el<HTMLButtonElement>("tool-rotate");
+const undoBtn = el<HTMLButtonElement>("tool-undo");
+const redoBtn = el<HTMLButtonElement>("tool-redo");
+const selBar = el("selection-actions");
+const selOkBtn = el<HTMLButtonElement>("sel-ok");
+const selCancelBtn = el<HTMLButtonElement>("sel-cancel");
+const selCopyBtn = el<HTMLButtonElement>("sel-copy");
+const selCutBtn = el<HTMLButtonElement>("sel-cut");
+const selPasteBtn = el<HTMLButtonElement>("sel-paste");
+
+function updateTouchUi(): void {
+  panBtn.classList.toggle("active", panMode);
+  panBtn.setAttribute("aria-pressed", String(panMode));
+  rotateBtn.disabled = !state.stamp || state.stamp.type === "clock";
+  undoBtn.disabled = !undo.canUndo();
+  redoBtn.disabled = !undo.canRedo();
+  const showSelBar =
+    state.tool === "select" && (state.selection || state.floating || state.clipboard);
+  selBar.classList.toggle("hidden", !showSelBar);
+  if (!showSelBar) return;
+  selOkBtn.classList.toggle("hidden", !state.floating);
+  selCancelBtn.classList.toggle("hidden", !(state.floating || state.selection));
+  selCopyBtn.classList.toggle("hidden", !(state.selection || state.floating));
+  selCutBtn.classList.toggle("hidden", !(state.selection || state.floating));
+  selPasteBtn.classList.toggle("hidden", Boolean(state.floating) || !state.clipboard);
+}
+
+panBtn.addEventListener("click", () => {
+  panMode = !panMode;
+  canvas.style.cursor = panMode ? "grab" : "";
+  updateTouchUi();
+});
+rotateBtn.addEventListener("click", () => dispatch({ kind: "stampRot" }));
+undoBtn.addEventListener("click", () => doUndoRedo(false));
+redoBtn.addEventListener("click", () => doUndoRedo(true));
+
+el<HTMLButtonElement>("mc-zoom-in").addEventListener("click", () => zoomAt(1.25));
+el<HTMLButtonElement>("mc-zoom-out").addEventListener("click", () => zoomAt(1 / 1.25));
+el<HTMLButtonElement>("mc-fit").addEventListener("click", () => fitView());
+
+selOkBtn.addEventListener("click", () => {
+  if (commitFloatingSelection()) render(viewport(), state, canvas, ctx);
+});
+selCancelBtn.addEventListener("click", () => {
+  if (!cancelFloatingSelection()) clearSelectionState();
+  syncPanels();
+  render(viewport(), state, canvas, ctx);
+});
+selCopyBtn.addEventListener("click", () => {
+  if (copySelectionToClipboard()) render(viewport(), state, canvas, ctx);
+});
+selCutBtn.addEventListener("click", () => {
+  if (cutSelectionToClipboard()) render(viewport(), state, canvas, ctx);
+});
+selPasteBtn.addEventListener("click", () => {
+  if (pasteClipboard()) render(viewport(), state, canvas, ctx);
+});
+
+/** На узком экране при первом входе панели сворачиваем (DOM-only, prefs не
+ *  трогаем: на десктопе выбор пользователя сохраняется как был). */
+function collapsePanelsForSmallScreen(): void {
+  if (!window.matchMedia("(max-width: 820px)").matches) return;
+  for (const panel of document.querySelectorAll<HTMLElement>(".panel[data-panel]")) {
+    const id = panel.dataset.panel;
+    if (id === "toolbar" || id === "sim") continue;
+    panel.classList.add("collapsed");
+    const btn = panel.querySelector<HTMLButtonElement>(".collapse-btn");
+    if (btn) {
+      btn.setAttribute("aria-expanded", "false");
+    }
+  }
+}
+
+/** В HUD уровня на телефоне цель и подсказка должны быть видны сразу. */
+function expandLevelHudOnSmallScreen(): void {
+  if (!window.matchMedia("(max-width: 820px)").matches) return;
+  const panel = document.querySelector<HTMLElement>('#panel-level-hud');
+  if (!panel) return;
+  panel.classList.remove("collapsed");
+  const btn = panel.querySelector<HTMLButtonElement>(".collapse-btn");
+  if (btn) {
+    btn.setAttribute("aria-expanded", "true");
+  }
+}
 
 window.addEventListener("keydown", (e) => {
   // Ввод в поля (размер холста и т.п.): хоткеи канваса не должны срабатывать —
@@ -865,15 +1148,7 @@ window.addEventListener("keydown", (e) => {
 
   if (e.ctrlKey && k === "z") {
     e.preventDefault();
-    const g = e.shiftKey ? undo.redo() : undo.undo();
-    if (g) {
-      state = apply(state, { kind: "floating", floating: null });
-      state = apply(state, { kind: "grid", grid: g });
-      if (activeLevel) activeLevel.streak = 0;
-      else saveToLocal(state.grid);
-      scheduleParse();
-      syncPanels();
-    }
+    doUndoRedo(e.shiftKey);
     return;
   }
 
@@ -892,6 +1167,7 @@ window.addEventListener("keydown", (e) => {
   switch (k) {
     case "p": dispatch({ kind: "tool", tool: "stamp" }); break;
     case "b": dispatch({ kind: "tool", tool: "brush" }); break;
+    case "e": dispatch({ kind: "tool", tool: "erase" }); break;
     case "m": dispatch({ kind: "tool", tool: "select" }); break;
     case "i": dispatch({ kind: "tool", tool: "pipette" }); break;
     case "q": dispatch({ kind: "tool", tool: "inspect" }); break;
@@ -907,6 +1183,7 @@ window.addEventListener("keydown", (e) => {
         syncInspectPanel();
         render(viewport(), state, canvas, ctx);
       } else dispatch({ kind: "stampCancel" });
+      syncPanels();
       break;
     case "enter":
       if (!resizeOverlay.classList.contains("hidden")) applyResize();
@@ -932,24 +1209,6 @@ window.addEventListener("keydown", (e) => {
 
 window.addEventListener("keyup", (e) => {
   if (e.code === "Space") spaceDown = false;
-});
-
-window.addEventListener("mouseup", () => {
-  // Клик по выделению без протяжки не должен оставлять «поднятый» призрак:
-  // возвращаем обычное выделение. Уже вставленный призрак (lifted=false)
-  // остаётся, пока его не применят Enter или не отменят Esc.
-  if (selectDrag?.kind === "move" && !selectDrag.moved && selectDrag.lifted) {
-    state = apply(state, { kind: "floating", floating: null });
-  }
-  selectDrag = null;
-  panning = false;
-  state = apply(state, { kind: "ghostErase", on: false });
-});
-window.addEventListener("blur", () => {
-  panning = false;
-  spaceDown = false;
-  selectDrag = null;
-  state = apply(state, { kind: "ghostErase", on: false });
 });
 
 // ---- sim UI ----
@@ -1038,14 +1297,12 @@ function closeExpMenu(): void {
   expDropdown.classList.add("hidden");
   expToggle.classList.remove("active");
   expToggle.setAttribute("aria-expanded", "false");
-  expToggle.textContent = "Экспорт ▾";
 }
 
 function openExpMenu(): void {
   expDropdown.classList.remove("hidden"); // сначала показ — иначе не измерить размер
   expToggle.classList.add("active");
   expToggle.setAttribute("aria-expanded", "true");
-  expToggle.textContent = "Экспорт ▴";
   // позиция считается по кнопке; у нижнего края экрана список открывается вверх
   const r = expToggle.getBoundingClientRect();
   const mw = expDropdown.offsetWidth;
@@ -1133,12 +1390,13 @@ async function openImportedFile(file: File): Promise<void> {
 
 // ---- clear all (two-step confirm, undoable via Ctrl+Z) ----
 const clearBtn = el<HTMLButtonElement>("tool-clear");
+const clearLabel = el("tool-clear-label");
 let clearArmed = false;
 let clearTimer: ReturnType<typeof setTimeout> | null = null;
 function disarmClear(): void {
   clearArmed = false;
   clearBtn.classList.remove("armed");
-  clearBtn.textContent = "Очистить";
+  clearLabel.textContent = "Очистить";
   if (clearTimer) {
     clearTimeout(clearTimer);
     clearTimer = null;
@@ -1153,7 +1411,7 @@ clearBtn.addEventListener("click", () => {
   if (!clearArmed) {
     clearArmed = true;
     clearBtn.classList.add("armed");
-    clearBtn.textContent = "Точно?";
+    clearLabel.textContent = "Точно?";
     clearTimer = setTimeout(disarmClear, 3000);
     return;
   }
@@ -1261,7 +1519,7 @@ function applyResize(): void {
 resizeBtn.addEventListener("click", openResize);
 el<HTMLButtonElement>("resize-cancel").addEventListener("click", closeResize);
 el<HTMLButtonElement>("resize-apply").addEventListener("click", applyResize);
-resizeOverlay.addEventListener("mousedown", (e) => {
+resizeOverlay.addEventListener("pointerdown", (e) => {
   if (e.target === resizeOverlay) closeResize();
 });
 resizeW.addEventListener("input", updateResizeWarn);
@@ -1314,6 +1572,19 @@ window.addEventListener("resize", () => {
   resize();
   render(viewport(), state, canvas, ctx);
 });
+// Мобильные браузеры: адресная строка появляется/прячется и при повороте
+// меняется видимая область — канвас должен следовать за visualViewport.
+window.visualViewport?.addEventListener("resize", () => {
+  resize();
+  render(viewport(), state, canvas, ctx);
+});
+window.addEventListener("orientationchange", () => {
+  // геометрия после поворота устаканивается не сразу — следующий кадр в помощь
+  requestAnimationFrame(() => {
+    resize();
+    render(viewport(), state, canvas, ctx);
+  });
+});
 
 // ---- rAF loop ----
 let lastTick = 0;
@@ -1331,6 +1602,8 @@ function loop(now: number): void {
 resize();
 const prefs = loadPrefs();
 applyPrefs(prefs);
+collapsePanelsForSmallScreen();
+updateTouchUi();
 // восстановить выбранный при прошлой сессии инструмент (кистью рисуем чаще,
 // поэтому по умолчанию — кисть)
 state = apply(state, { kind: "tool", tool: prefs.tool });

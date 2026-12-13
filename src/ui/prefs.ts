@@ -2,7 +2,7 @@ export interface UiPrefs {
   collapsed: Record<string, boolean>;
   uiScale: number;
   uiHidden: boolean;
-  tool: "stamp" | "brush" | "pipette" | "select" | "inspect";
+  tool: "stamp" | "brush" | "erase" | "pipette" | "select" | "inspect";
 }
 
 const KEY = "pixel-logic-ui";
@@ -29,7 +29,7 @@ export function loadPrefs(): UiPrefs {
       uiScale: clampScale(p.uiScale ?? 1),
       uiHidden: p.uiHidden ?? false,
       tool:
-        p.tool === "stamp" || p.tool === "pipette" || p.tool === "brush" || p.tool === "select" || p.tool === "inspect"
+        p.tool === "stamp" || p.tool === "pipette" || p.tool === "brush" || p.tool === "erase" || p.tool === "select" || p.tool === "inspect"
           ? p.tool
           : "brush",
     };
@@ -58,7 +58,9 @@ export function applyPrefs(p: UiPrefs): void {
     const collapsed = p.collapsed[id] ?? false;
     panel.classList.toggle("collapsed", collapsed);
     const btn = panel.querySelector<HTMLButtonElement>(".collapse-btn");
-    if (btn) btn.textContent = collapsed ? "▸" : "▾";
+    if (btn) {
+      btn.setAttribute("aria-expanded", String(!collapsed));
+    }
   }
   const scaleVal = document.getElementById("ui-scale-val");
   if (scaleVal) scaleVal.textContent = `${Math.round(p.uiScale * 100)}%`;

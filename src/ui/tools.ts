@@ -48,6 +48,36 @@ export function eraseAt(s: State, gx: number, gy: number): Grid2D | null {
   return g;
 }
 
+/**
+ * Клетки прямой линии от (x0,y0) до (x1,y1) включительно (алгоритм Брезенхема).
+ * Нужна сенсорному штриху: быстрые движения пальца/мыши приходят редкими
+ * событиями, и без интерполяции между клетками остаются дыры в проводе.
+ */
+export function lineCells(x0: number, y0: number, x1: number, y1: number): [number, number][] {
+  const cells: [number, number][] = [];
+  let x = x0;
+  let y = y0;
+  const dx = Math.abs(x1 - x0);
+  const dy = -Math.abs(y1 - y0);
+  const sx = x0 < x1 ? 1 : -1;
+  const sy = y0 < y1 ? 1 : -1;
+  let err = dx + dy;
+  for (;;) {
+    cells.push([x, y]);
+    if (x === x1 && y === y1) break;
+    const e2 = 2 * err;
+    if (e2 >= dy) {
+      err += dy;
+      x += sx;
+    }
+    if (e2 <= dx) {
+      err += dx;
+      y += sy;
+    }
+  }
+  return cells;
+}
+
 export function pipette(s: State, gx: number, gy: number): Action | null {
   if (gx < 0 || gy < 0 || gx >= s.grid.width || gy >= s.grid.height) return null;
   const idx = s.grid.data[gy * s.grid.width + gx];

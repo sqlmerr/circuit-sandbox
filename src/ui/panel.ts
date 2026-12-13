@@ -9,6 +9,11 @@ import brushIcon from "../assets/brush.svg?raw";
 import pipetteIcon from "../assets/pipette.svg?raw";
 import selectionIcon from "../assets/selection.svg?raw";
 import inspectIcon from "../assets/inspect.svg?raw";
+import eraserIcon from "../assets/eraser.svg?raw";
+import undoIcon from "../assets/undo-2.svg?raw";
+import redoIcon from "../assets/redo-2.svg?raw";
+import rotateIcon from "../assets/rotate-cw.svg?raw";
+import handIcon from "../assets/hand.svg?raw";
 import type { InspectHit } from "../core/inspect";
 import type { ChapterDef } from "../levels/types";
 
@@ -57,6 +62,7 @@ export function buildPanels(dispatch: PanelDispatch): PanelBind {
   const toolBtns: Record<ToolName, HTMLButtonElement> = {
     stamp: el<HTMLButtonElement>("tool-stamp"),
     brush: el<HTMLButtonElement>("tool-brush"),
+    erase: el<HTMLButtonElement>("tool-erase"),
     pipette: el<HTMLButtonElement>("tool-pipette"),
     select: el<HTMLButtonElement>("tool-select"),
     inspect: el<HTMLButtonElement>("tool-inspect"),
@@ -65,6 +71,7 @@ export function buildPanels(dispatch: PanelDispatch): PanelBind {
   const toolIcons: Record<ToolName, string> = {
     stamp: stampIcon,
     brush: brushIcon,
+    erase: eraserIcon,
     pipette: pipetteIcon,
     select: selectionIcon,
     inspect: inspectIcon,
@@ -79,8 +86,23 @@ export function buildPanels(dispatch: PanelDispatch): PanelBind {
     btn.innerHTML = toolIcons[tool as ToolName];
   }
 
+  // Действия тулбара: отмена / возврат / поворот штампа / панорама.
+  const actionIcons: [string, string][] = [
+    ["tool-undo", undoIcon],
+    ["tool-redo", redoIcon],
+    ["tool-rotate", rotateIcon],
+    ["tool-pan", handIcon],
+  ];
+  for (const [id, icon] of actionIcons) {
+    el<HTMLButtonElement>(id).innerHTML = icon;
+  }
+
   const stampsPanel = el("panel-stamps");
   const wiresPanel = el("panel-wires");
+  const inspectPanel = el("panel-inspect");
+  // Инспектор показывается только вместе с инструментом «Инспектор»: в
+  // остальных инструментах его карточка — пустая плашка на пол-экрана.
+  let lastTool: ToolName | null = null;
 
   // Палитра рисования: провод + цвета тел компонентов. Кисть пишет любым
   // из этих цветов — так тела можно рисовать прямо кистью, без штампа.
@@ -141,19 +163,31 @@ export function buildPanels(dispatch: PanelDispatch): PanelBind {
   // сессии, чтобы перерисовка списка (победа, вход в уровень) их не закрывала.
   const openChapters = new Set<string>();
 
-  // сворачивание панелей (состояние — в localStorage)
-  for (const panel of document.querySelectorAll<HTMLElement>(".panel[data-panel]")) {
+  // сворачивание панелей (состояние — в localStorage). Кликабельны и кнопка,
+  // и вся шапка панели — тянуться к маленькой стрелке на телефоне неудобно.
+  const togglePanel = (panel: HTMLElement): void => {
+    const id = panel.dataset.panel!;
+    const collapsed = !panel.classList.contains("collapsed");
+    panel.classList.toggle("collapsed", collapsed);
     const btn = panel.querySelector<HTMLButtonElement>(".collapse-btn");
-    if (!btn) continue;
-    btn.addEventListener("click", () => {
-      const id = panel.dataset.panel!;
-      const collapsed = !panel.classList.contains("collapsed");
-      panel.classList.toggle("collapsed", collapsed);
-      btn.textContent = collapsed ? "▸" : "▾";
-      const prefs = loadPrefs();
-      prefs.collapsed[id] = collapsed;
-      savePrefs(prefs);
+    if (btn) {
+      btn.setAttribute("aria-expanded", String(!collapsed));
+    }
+    const prefs = loadPrefs();
+    prefs.collapsed[id] = collapsed;
+    savePrefs(prefs);
+  };
+  for (const panel of document.querySelectorAll<HTMLElement>(".panel[data-panel]")) {
+    const header = panel.querySelector<HTMLElement>(".panel-header");
+    if (!header) continue;
+    header.addEventListener("click", (e) => {
+      // Клик по самой кнопке обрабатывает её собственный слушатель, иначе
+      // состояние переключилось бы дважды (кнопка + всплытие до шапки).
+      if ((e.target as HTMLElement).closest(".collapse-btn")) return;
+      togglePanel(panel);
     });
+    const btn = header.querySelector<HTMLButtonElement>(".collapse-btn");
+    btn?.addEventListener("click", () => togglePanel(panel));
   }
 
   const coordsDisplay = el("coords-display");
@@ -168,6 +202,14 @@ export function buildPanels(dispatch: PanelDispatch): PanelBind {
       // палитра «Цвета» — только при активной кисти
       stampsPanel.classList.toggle("hidden", t !== "stamp");
       wiresPanel.classList.toggle("hidden", t !== "brush");
+      // Инспектор: панель есть только при его инструменте. При переходе на
+      // инструмент разворачиваем её (если была свёрнута раньше), но не на
+      // каждом syncPanels — иначе свернуть было бы невозможно.
+      inspectPanel.classList.toggle("hidden", t !== "inspect");
+      if (t === "inspect" && lastTool !== "inspect" && inspectPanel.classList.contains("collapsed")) {
+        togglePanel(inspectPanel);
+      }
+      lastTool = t;
     },
     selectBrushColor(color) {
       for (const s of wirePal.querySelectorAll<HTMLButtonElement>("button.swatch")) {
@@ -248,7 +290,7 @@ export function buildPanels(dispatch: PanelDispatch): PanelBind {
           b.title = level.hint;
           const check = document.createElement("span");
           check.className = "level-check";
-          check.textContent = isDone ? "✓" : "";
+          check.classList.toggle("done", isDone);
           const num = document.createElement("span");
           num.className = "level-num";
           num.textContent = `${chapterIndex + 1}.${index + 1}`;
