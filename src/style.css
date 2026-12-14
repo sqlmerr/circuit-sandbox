@@ -81,7 +81,7 @@ button {
   right: calc(var(--dock-margin) + var(--safe-right));
   top: calc(var(--dock-margin) + var(--safe-top));
   flex-direction: column;
-  max-width: 360px;
+  max-width: 400px;
   max-height: calc(var(--app-height) - var(--bottom-reserve));
   overflow-y: auto;
   overflow-x: hidden;
@@ -236,6 +236,7 @@ button {
   display: flex;
   align-items: center;
   gap: 6px;
+  flex-wrap: wrap;
 }
 
 .row-label {
@@ -533,6 +534,7 @@ label {
   gap: 4px;
   font-size: 12px;
   color: #aaa;
+  flex-wrap: wrap;
 }
 
 input[type="range"] {
