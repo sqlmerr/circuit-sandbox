@@ -1282,6 +1282,12 @@ el<HTMLButtonElement>("ui-smaller").addEventListener("click", () => bumpUiScale(
 el<HTMLButtonElement>("ui-bigger").addEventListener("click", () => bumpUiScale(UI_SCALE_STEP));
 el<HTMLButtonElement>("ui-hide").addEventListener("click", () => setUiHidden(true));
 el<HTMLButtonElement>("ui-show").addEventListener("click", () => setUiHidden(false));
+el<HTMLButtonElement>("theme-toggle").addEventListener("click", () => {
+  const p = loadPrefs();
+  p.theme = p.theme === "light" ? "dark" : "light";
+  savePrefs(p);
+  applyPrefs(p);
+});
 // ---- export menu: одна кнопка «Экспорт» → PNG / JSON / SVG ----
 // Список переносится в <body>: панель лежит в доке с overflow-y:auto и
 // абсолютное меню внутри неё обрезалось бы краем дока.

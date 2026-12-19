@@ -6,6 +6,34 @@ import type { InspectHit } from "../core/inspect";
 
 const WIRE_ON_BRIGHTNESS = 1.5;
 const BULB_OFF_BRIGHTNESS = 0.3;
+// Светлая тема: «выключенный» провод/тело выцветает к фону, а «включённый»
+// остаётся полным цветом палитры — на светлом фоне это читается лучше, чем
+// осветление ×1.5 (которое сливало бы провод с фоном). Палитра не меняется.
+const LIGHT_OFF_MIX_WHITE = 0.55;
+
+interface ThemeInfo {
+  light: boolean;
+  gridBorder: string;
+}
+
+let themeKey = "";
+let themeCache: ThemeInfo | null = null;
+
+function themeInfo(): ThemeInfo {
+  const key = document.documentElement.dataset.theme ?? "dark";
+  if (themeCache && themeKey === key) return themeCache;
+  const cs = getComputedStyle(document.documentElement);
+  themeKey = key;
+  themeCache = {
+    light: key === "light",
+    gridBorder: cs.getPropertyValue("--canvas-border").trim() || "rgba(128, 138, 148, 0.7)",
+  };
+  return themeCache;
+}
+
+function mixWhite(v: number, t: number): number {
+  return Math.round(v + (255 - v) * t);
+}
 
 let offscreen: OffscreenCanvas | null = null;
 let offCtx: OffscreenCanvasRenderingContext2D | null = null;
@@ -24,9 +52,11 @@ export function render(viewport: Viewport, s: State, _canvas: HTMLCanvasElement,
   const { cw, ch } = viewport;
   const { grid, cam, mode, errors, warnings, stamp, sim, ir, netMap, level } = s;
   const { width, height, data } = grid;
+  const theme = themeInfo();
 
-  ctx.fillStyle = "#2b2b2b";
-  ctx.fillRect(0, 0, cw, ch);
+  // Фон — прозрачное полотно: цвет задаёт CSS-переменная --canvas-bg у #viewport,
+  // поэтому тема применяется без перерисовки логики (пустые клетки прозрачны).
+  ctx.clearRect(0, 0, cw, ch);
 
   ensureOffscreen(width, height);
   const imgData = offCtx!.createImageData(width, height);
@@ -80,7 +110,13 @@ export function render(viewport: Viewport, s: State, _canvas: HTMLCanvasElement,
         // при 1 — осветляем, при 0 — дефолтный цвет (без затемнения).
         const net = netMap ? netMap[i] : -1;
         const netVal = net >= 0 ? (cur[net] || 0) : 0;
-        if (netVal) {
+        if (theme.light) {
+          if (!netVal) {
+            rO = mixWhite(r, LIGHT_OFF_MIX_WHITE);
+            gO = mixWhite(g, LIGHT_OFF_MIX_WHITE);
+            bO = mixWhite(b, LIGHT_OFF_MIX_WHITE);
+          }
+        } else if (netVal) {
           rO = Math.min(255, Math.round(r * WIRE_ON_BRIGHTNESS));
           gO = Math.min(255, Math.round(g * WIRE_ON_BRIGHTNESS));
           bO = Math.min(255, Math.round(b * WIRE_ON_BRIGHTNESS));
@@ -88,9 +124,17 @@ export function render(viewport: Viewport, s: State, _canvas: HTMLCanvasElement,
       } else if (isRun && ir) {
         const bulb = bulbBoxes.find(bb => x >= bb.minX && x <= bb.maxX && y >= bb.minY && y <= bb.maxY);
         if (bulb) {
-          // Лампочка: при 1 — жёлтый свет, при 0 — тускло (× BULB_OFF_BRIGHTNESS).
+          // Лампочка: при 1 — горит, при 0 — тускло (в светлой теме — бледный тон).
           if (cur[bulb.net]) {
-            rO = 0xff; gO = 0xff; bO = 0;
+            if (theme.light) {
+              rO = 0xff; gO = 0x88; bO = 0;
+            } else {
+              rO = 0xff; gO = 0xff; bO = 0;
+            }
+          } else if (theme.light) {
+            rO = mixWhite(r, LIGHT_OFF_MIX_WHITE);
+            gO = mixWhite(g, LIGHT_OFF_MIX_WHITE);
+            bO = mixWhite(b, LIGHT_OFF_MIX_WHITE);
           } else {
             rO = Math.min(255, Math.round(r * BULB_OFF_BRIGHTNESS));
             gO = Math.min(255, Math.round(g * BULB_OFF_BRIGHTNESS));
@@ -100,10 +144,18 @@ export function render(viewport: Viewport, s: State, _canvas: HTMLCanvasElement,
           // Переключатель / ячейка памяти: 1 — тело ярче, 0 — тускло.
           const box = stateBoxes.find(bb => x >= bb.minX && x <= bb.maxX && y >= bb.minY && y <= bb.maxY);
           if (box) {
-            const f = box.value ? WIRE_ON_BRIGHTNESS : BULB_OFF_BRIGHTNESS;
-            rO = Math.min(255, Math.round(r * f));
-            gO = Math.min(255, Math.round(g * f));
-            bO = Math.min(255, Math.round(b * f));
+            if (theme.light) {
+              if (!box.value) {
+                rO = mixWhite(r, LIGHT_OFF_MIX_WHITE);
+                gO = mixWhite(g, LIGHT_OFF_MIX_WHITE);
+                bO = mixWhite(b, LIGHT_OFF_MIX_WHITE);
+              }
+            } else {
+              const f = box.value ? WIRE_ON_BRIGHTNESS : BULB_OFF_BRIGHTNESS;
+              rO = Math.min(255, Math.round(r * f));
+              gO = Math.min(255, Math.round(g * f));
+              bO = Math.min(255, Math.round(b * f));
+            }
           }
         }
       }
@@ -166,7 +218,7 @@ export function render(viewport: Viewport, s: State, _canvas: HTMLCanvasElement,
   // Тонкая рамка по границам полотна (= размер изображения). Пустые клетки и
   // фон за холстом одного цвета, поэтому без рамки край не виден.
   ctx.lineWidth = 1;
-  ctx.strokeStyle = "rgba(170,170,170,0.9)";
+  ctx.strokeStyle = theme.gridBorder;
   ctx.strokeRect(
     cam.ox - 0.5,
     cam.oy - 0.5,
@@ -385,7 +437,11 @@ function drawBrushGhost(ctx: CanvasRenderingContext2D, cam: Camera, s: State) {
     ctx.fillRect(sx, sy, cam.scale, cam.scale);
     ctx.globalAlpha = 1.0;
   }
-  ctx.strokeStyle = forbidden ? "rgba(255,120,120,0.9)" : "rgba(255,255,255,0.35)";
+  ctx.strokeStyle = forbidden
+    ? "rgba(255,120,120,0.9)"
+    : themeInfo().light
+      ? "rgba(15,23,42,0.55)"
+      : "rgba(255,255,255,0.35)";
   ctx.lineWidth = 1;
   ctx.strokeRect(sx + 0.5, sy + 0.5, cam.scale - 1, cam.scale - 1);
 }
@@ -419,7 +475,7 @@ function drawInspectHit(ctx: CanvasRenderingContext2D, cam: Camera, hit: Inspect
   }
   overlayCells(ctx, cam, hit.highlightCells, "rgba(120, 220, 255, 0.18)");
   // Акцент на выбранной клетке
-  ctx.strokeStyle = "rgba(255,255,255,0.9)";
+  ctx.strokeStyle = themeInfo().light ? "rgba(15,23,42,0.8)" : "rgba(255,255,255,0.9)";
   ctx.lineWidth = 1;
   ctx.strokeRect(hit.x * cam.scale + cam.ox + 0.5, hit.y * cam.scale + cam.oy + 0.5, cam.scale - 1, cam.scale - 1);
 }

@@ -1,8 +1,11 @@
+export type UiTheme = "light" | "dark";
+
 export interface UiPrefs {
   collapsed: Record<string, boolean>;
   uiScale: number;
   uiHidden: boolean;
   tool: "stamp" | "brush" | "erase" | "pipette" | "select" | "inspect";
+  theme: UiTheme;
 }
 
 const KEY = "pixel-logic-ui";
@@ -15,7 +18,7 @@ export function defaultPrefs(): UiPrefs {
   // «Демо» и «Уровни» по умолчанию свёрнуты: списки длинные и при первом
   // входе занимали бы весь левый док. Пользователь может раскрыть — выбор
   // запомнится.
-  return { collapsed: { demos: true, levels: true }, uiScale: 1, uiHidden: false, tool: "brush" };
+  return { collapsed: { demos: true, levels: true }, uiScale: 1, uiHidden: false, tool: "brush", theme: "dark" };
 }
 
 export function loadPrefs(): UiPrefs {
@@ -32,6 +35,7 @@ export function loadPrefs(): UiPrefs {
         p.tool === "stamp" || p.tool === "pipette" || p.tool === "brush" || p.tool === "erase" || p.tool === "select" || p.tool === "inspect"
           ? p.tool
           : "brush",
+      theme: p.theme === "dark" || p.theme === "light" ? p.theme : "dark",
     };
   } catch {
     return defaultPrefs();
@@ -52,6 +56,12 @@ export function clampScale(v: number): number {
 
 export function applyPrefs(p: UiPrefs): void {
   document.documentElement.style.setProperty("--ui-scale", String(p.uiScale));
+  document.documentElement.dataset.theme = p.theme;
+  const themeBtn = document.getElementById("theme-toggle");
+  if (themeBtn) {
+    themeBtn.textContent = p.theme === "light" ? "Светлая" : "Тёмная";
+    themeBtn.title = p.theme === "light" ? "Переключить на тёмную тему" : "Переключить на светлую тему";
+  }
   document.body.classList.toggle("hide-ui", p.uiHidden);
   for (const panel of document.querySelectorAll<HTMLElement>(".panel[data-panel]")) {
     const id = panel.dataset.panel!;
